@@ -424,3 +424,17 @@ FodyWeavers.xsd
 
 # Official VS Code C# Dev Kit Extension exclusion
 #*.lscache
+
+# Private project documents: never commit (ADRs, research, prompts, chats, marketing)
+/adr/
+/docs/adr/
+/research/
+/private/
+/prompts/
+/chats/
+/marketing/
+/social/
+*.private.md
+/CLAUDE.md
+/CLAUDE.local.md
+/.claude/
