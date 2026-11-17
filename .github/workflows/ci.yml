@@ -14,6 +14,37 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  repository-hygiene:
+    name: Tracked files
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+
+      - name: Self-test the check
+        run: build/test-check-tracked-files.sh
+
+      # Every commit in the push is checked, not only the last one, so a file added in one
+      # commit and deleted in the next still fails. New branches, force pushes and manual runs
+      # check every commit not on main.
+      - name: Check every pushed commit
+        env:
+          BEFORE: ${{ github.event.before }}
+          SHA: ${{ github.sha }}
+        run: |
+          if [ -n "$BEFORE" ] && [ "$BEFORE" != "0000000000000000000000000000000000000000" ] \
+             && git cat-file -e "$BEFORE^{commit}" 2>/dev/null; then
+            revs=$(git rev-list "$BEFORE..$SHA")
+          else
+            revs=$(git rev-list "$SHA" --not origin/main)
+          fi
+          [ -n "$revs" ] || revs=$SHA
+          echo "Checking $(echo "$revs" | wc -w) commit(s)"
+          build/check-tracked-files.sh $revs
+
   build-and-test:
     name: ${{ matrix.name }}
     runs-on: ${{ matrix.os }}
