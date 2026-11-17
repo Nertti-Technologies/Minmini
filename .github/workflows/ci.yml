@@ -1,0 +1,61 @@
+name: CI
+
+# Every push runs CI; branches in this repository are pushed directly, so a
+# pull_request trigger would only run the same commit twice.
+on:
+  push:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build-and-test:
+    name: ${{ matrix.name }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: Windows x64
+            os: windows-2025
+          - name: Linux x64
+            os: ubuntu-24.04
+          - name: Linux ARM64
+            os: ubuntu-24.04-arm
+          - name: macOS ARM64
+            os: macos-15
+
+    env:
+      DOTNET_NOLOGO: true
+      DOTNET_CLI_TELEMETRY_OPTOUT: true
+
+    steps:
+      # Actions are pinned to full commit SHAs; the tag is noted beside each.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # The SDK comes from global.json; the 10.0 runtime is needed to run the net10.0 tests.
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        with:
+          global-json-file: global.json
+          dotnet-version: 10.0.x
+
+      - name: Show SDKs and runtimes
+        run: dotnet --info
+
+      - name: Restore
+        run: dotnet restore Minmini.slnx
+
+      - name: Build (net10.0 and net11.0, warnings as errors)
+        run: dotnet build Minmini.slnx -c Release --no-restore
+
+      - name: Test (net10.0 and net11.0)
+        run: dotnet test --solution Minmini.slnx -c Release --no-build
+
