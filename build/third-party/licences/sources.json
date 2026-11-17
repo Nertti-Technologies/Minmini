@@ -1,0 +1,6 @@
+{
+  "comment": "Standard licence texts used when a component states a licence identifier but ships no licence file. Copyright placeholder lines are removed and replaced by the component's own copyright line; a missing copyright line is left blank, never guessed.",
+  "source": "https://github.com/spdx/license-list-data/tree/31846481de7ea17d92f2f46fad76abe58b2e9bb0/text",
+  "retrieved": "2026-11-18T04:51:19+05:30",
+  "texts": ["Apache-2.0", "BSD-2-Clause", "BSD-3-Clause", "ISC", "MIT", "Zlib"]
+}

@@ -21,6 +21,15 @@
     <RepositoryType>git</RepositoryType>
   </PropertyGroup>
 
+  <!-- Every package carries the licence, the project NOTICE and the generated third-party notices
+       (ADR-001), so whoever receives a package can read them. Item conditions are evaluated after all
+       properties, so a project that sets IsPackable in its own file is covered. -->
+  <ItemGroup Condition="'$(IsPackable)' == 'true'">
+    <None Include="$(MSBuildThisFileDirectory)LICENSE" Pack="true" PackagePath="" Visible="false" />
+    <None Include="$(MSBuildThisFileDirectory)NOTICE" Pack="true" PackagePath="" Visible="false" />
+    <None Include="$(MSBuildThisFileDirectory)THIRD-PARTY-NOTICES.txt" Pack="true" PackagePath="" Visible="false" />
+  </ItemGroup>
+
   <PropertyGroup Condition="'$(GITHUB_ACTIONS)' == 'true'">
     <ContinuousIntegrationBuild>true</ContinuousIntegrationBuild>
   </PropertyGroup>

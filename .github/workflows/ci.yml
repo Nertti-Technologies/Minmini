@@ -15,9 +15,9 @@ concurrency:
 
 jobs:
   repository-hygiene:
-    name: Tracked files
+    name: Tracked files and notices
     runs-on: ubuntu-24.04
-    timeout-minutes: 5
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -44,6 +44,30 @@ jobs:
           [ -n "$revs" ] || revs=$SHA
           echo "Checking $(echo "$revs" | wc -w) commit(s)"
           build/check-tracked-files.sh $revs
+
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        with:
+          global-json-file: global.json
+
+      # Fails if the committed notices differ from what the shipped projects contain, or if any
+      # shipped component has a licence outside the allowed list.
+      - name: Third-party notices are current
+        run: dotnet run build/notices.cs -- --check
+
+      # Packaging is switched on per project in P4-T05; until then, force it to prove that every
+      # package, library and tool alike, carries the licence and notices.
+      - name: Packages carry licence and notices
+        run: |
+          for project in src/Minmini.Core src/Minmini.Cli; do
+            dotnet pack "$project" -c Release -p:IsPackable=true -o "$RUNNER_TEMP/packages"
+          done
+          for package in "$RUNNER_TEMP"/packages/*.nupkg; do
+            for file in LICENSE NOTICE THIRD-PARTY-NOTICES.txt; do
+              unzip -l "$package" | awk '{print $4}' | grep -qx "$file" \
+                || { echo "error: $(basename "$package") does not contain $file"; exit 1; }
+            done
+            echo "$(basename "$package"): LICENSE, NOTICE and THIRD-PARTY-NOTICES.txt present"
+          done
 
   build-and-test:
     name: ${{ matrix.name }}

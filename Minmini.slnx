@@ -24,6 +24,11 @@
     <File Path=".editorconfig" />
     <File Path=".gitattributes" />
     <File Path="build/check-tracked-files.sh" />
+    <File Path="build/gate.sh" />
+    <File Path="build/notices.cs" />
+    <File Path="build/third-party/manifest.json" />
+    <File Path="NOTICE" />
+    <File Path="THIRD-PARTY-NOTICES.txt" />
     <File Path="build/test-check-tracked-files.sh" />
     <File Path=".github/workflows/ci.yml" />
   </Folder>

@@ -1,0 +1,5 @@
+{
+  "comment": "Third-party material that is not a NuGet package: ported or adapted code, vendored files, data. Add an entry in the same change that adds the material, after recording its licence in the project's licence register. NuGet packages of shipped projects are found automatically and must not be listed here.",
+  "components": [],
+  "reviewedPackageLicences": {}
+}
