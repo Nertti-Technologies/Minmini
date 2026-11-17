@@ -1,0 +1,3 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- Shared test support. Never shipped and never referenced by a source project. -->
+</Project>

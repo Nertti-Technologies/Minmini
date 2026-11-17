@@ -1,0 +1,13 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- Command line: run, bench, verify (ADR-006). Ships as a .NET tool. -->
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <AssemblyName>minmini</AssemblyName>
+    <RootNamespace>Minmini.Cli</RootNamespace>
+    <PackAsTool>true</PackAsTool>
+    <ToolCommandName>minmini</ToolCommandName>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\Minmini.Core\Minmini.Core.csproj" />
+  </ItemGroup>
+</Project>

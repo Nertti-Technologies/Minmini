@@ -1,0 +1,6 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- IChatClient adapter and DI registration. The only project that may reference a third-party package; it is added in P4-T02 with its notice (ADR-002, ADR-006). -->
+  <ItemGroup>
+    <ProjectReference Include="..\Minmini.Core\Minmini.Core.csproj" />
+  </ItemGroup>
+</Project>

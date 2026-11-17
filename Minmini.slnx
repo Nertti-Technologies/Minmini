@@ -1,0 +1,26 @@
+<Solution>
+  <Folder Name="/src/">
+    <Project Path="src/Minmini.Gguf/Minmini.Gguf.csproj" />
+    <Project Path="src/Minmini.Tokenizer/Minmini.Tokenizer.csproj" />
+    <Project Path="src/Minmini.Kernels/Minmini.Kernels.csproj" />
+    <Project Path="src/Minmini.Core/Minmini.Core.csproj" />
+    <Project Path="src/Minmini.Extensions.AI/Minmini.Extensions.AI.csproj" />
+    <Project Path="src/Minmini.Cli/Minmini.Cli.csproj" />
+  </Folder>
+  <Folder Name="/tests/">
+    <Project Path="tests/Minmini.Testing/Minmini.Testing.csproj" />
+    <Project Path="tests/Minmini.Gguf.Tests/Minmini.Gguf.Tests.csproj" />
+    <Project Path="tests/Minmini.Tokenizer.Tests/Minmini.Tokenizer.Tests.csproj" />
+    <Project Path="tests/Minmini.Kernels.Tests/Minmini.Kernels.Tests.csproj" />
+    <Project Path="tests/Minmini.Core.Tests/Minmini.Core.Tests.csproj" />
+    <Project Path="tests/Minmini.Extensions.AI.Tests/Minmini.Extensions.AI.Tests.csproj" />
+    <Project Path="tests/Minmini.Cli.Tests/Minmini.Cli.Tests.csproj" />
+  </Folder>
+  <Folder Name="/build/">
+    <File Path="global.json" />
+    <File Path="Directory.Build.props" />
+    <File Path="Directory.Packages.props" />
+    <File Path="nuget.config" />
+    <File Path=".editorconfig" />
+  </Folder>
+</Solution>

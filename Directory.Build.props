@@ -1,0 +1,27 @@
+<Project>
+  <!-- Shared settings for every project. ADR-002: net10.0 and net11.0, nullable on, warnings as errors. -->
+  <PropertyGroup>
+    <TargetFrameworks>net10.0;net11.0</TargetFrameworks>
+    <LangVersion>latest</LangVersion>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
+    <AnalysisLevel>latest-recommended</AnalysisLevel>
+    <EnforceCodeStyleInBuild>true</EnforceCodeStyleInBuild>
+    <GenerateDocumentationFile>true</GenerateDocumentationFile>
+    <Deterministic>true</Deterministic>
+    <!-- ADR-002: unsafe code is allowed only in Minmini.Kernels, which opts in itself. -->
+    <AllowUnsafeBlocks>false</AllowUnsafeBlocks>
+    <!-- Packaging is switched on per project in P4-T05. -->
+    <IsPackable>false</IsPackable>
+    <Authors>Suresh Subramanian</Authors>
+    <Copyright>Copyright (c) Suresh Subramanian</Copyright>
+    <PackageLicenseExpression>Apache-2.0</PackageLicenseExpression>
+    <RepositoryUrl>https://github.com/isureshsubramanian/Minmini</RepositoryUrl>
+    <RepositoryType>git</RepositoryType>
+  </PropertyGroup>
+
+  <PropertyGroup Condition="'$(GITHUB_ACTIONS)' == 'true'">
+    <ContinuousIntegrationBuild>true</ContinuousIntegrationBuild>
+  </PropertyGroup>
+</Project>

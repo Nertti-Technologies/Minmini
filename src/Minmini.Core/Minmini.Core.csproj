@@ -1,0 +1,8 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- Forward pass, KV cache, sampler and generation loop. Contracts: TernaryModel, ISampler (ADR-002). -->
+  <ItemGroup>
+    <ProjectReference Include="..\Minmini.Gguf\Minmini.Gguf.csproj" />
+    <ProjectReference Include="..\Minmini.Tokenizer\Minmini.Tokenizer.csproj" />
+    <ProjectReference Include="..\Minmini.Kernels\Minmini.Kernels.csproj" />
+  </ItemGroup>
+</Project>

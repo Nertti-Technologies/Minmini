@@ -1,0 +1,12 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+  </PropertyGroup>
+  <ItemGroup>
+    <PackageReference Include="xunit.v3" />
+  </ItemGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\..\src\Minmini.Kernels\Minmini.Kernels.csproj" />
+    <ProjectReference Include="..\Minmini.Testing\Minmini.Testing.csproj" />
+  </ItemGroup>
+</Project>

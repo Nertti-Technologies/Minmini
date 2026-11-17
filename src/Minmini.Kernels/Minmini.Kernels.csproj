@@ -1,0 +1,9 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- Ternary matrix products: scalar, NEON, AVX2. Contract: ITernaryKernel. The only project allowed unsafe code and hardware intrinsics (ADR-002). -->
+  <PropertyGroup>
+    <!-- Deliberate tight coupling (ADR-002): the kernels bind to CPU instruction sets through
+         unsafe pointers and hardware intrinsics. No other project may set this. Each kernel file
+         states what it depends on; removing the scalar fallback breaks unsupported CPUs. -->
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+  </PropertyGroup>
+</Project>

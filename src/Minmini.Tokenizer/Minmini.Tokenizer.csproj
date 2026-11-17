@@ -1,0 +1,4 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- Byte-pair tokenizer and chat template from file metadata. Contract: ITokenizer. May depend on Minmini.Gguf only (ADR-002). -->
+
+</Project>
