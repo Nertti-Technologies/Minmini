@@ -60,4 +60,38 @@ public sealed class TransformerMathTests
         TransformerMath.Softmax(values);
         Assert.Equal(1f, values[0]);
     }
+
+    // P1-R3f: angles computed once per position and applied per head give the bits of the original per-head loop,
+    // kept here as written before the change, at the official model's sizes.
+    [Theory]
+    [InlineData(0)]
+    [InlineData(1)]
+    [InlineData(37)]
+    [InlineData(4095)]
+    public void Precomputed_angles_rotate_like_the_original_loop(int position)
+    {
+        const int Dimensions = 128;
+        const float Base = 500_000f;
+        float[] original = [.. Enumerable.Range(0, Dimensions).Select(i => MathF.Sin(i * 0.7f) * 3f)];
+        float[] rotated = [.. original];
+
+        int half = Dimensions / 2;
+        float thetaScale = MathF.Pow(Base, -2f / Dimensions);
+        float theta = position;
+        for (int i = 0; i < half; i++)
+        {
+            float cos = MathF.Cos(theta);
+            float sin = MathF.Sin(theta);
+            float x0 = original[i];
+            float x1 = original[i + half];
+            original[i] = (x0 * cos) - (x1 * sin);
+            original[i + half] = (x0 * sin) + (x1 * cos);
+            theta *= thetaScale;
+        }
+
+        float[] cosines = new float[half], sines = new float[half];
+        TransformerMath.RopeAngles(position, Dimensions, Base, cosines, sines);
+        TransformerMath.RopeNeox(rotated, cosines, sines);
+        Assert.Equal(original.Select(BitConverter.SingleToInt32Bits), rotated.Select(BitConverter.SingleToInt32Bits));
+    }
 }

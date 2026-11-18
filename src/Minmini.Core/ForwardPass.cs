@@ -26,6 +26,7 @@ internal sealed class ForwardPass
     private readonly float[] _x, _normed, _q, _k, _v, _attention, _attentionNormed, _projected;
     private readonly float[] _gate, _up, _ffnNormed, _logits;
     private readonly Half[] _queryHalf;
+    private readonly float[] _ropeCos, _ropeSin;
     private float[] _scores;
     private Half[] _probabilities;
     private readonly sbyte[] _quantized;
@@ -74,6 +75,8 @@ internal sealed class ForwardPass
         _scores = new float[_cache.Capacity];
         _probabilities = new Half[_cache.Capacity];
         _queryHalf = new Half[_headDimension];
+        _ropeCos = new float[_p.RopeDimensionCount / 2];
+        _ropeSin = new float[_p.RopeDimensionCount / 2];
         _logits = new float[_p.VocabularySize];
         _quantized = new sbyte[Math.Max(e, ff)];
         _dots = new int[Math.Max(e, ff)];
@@ -154,6 +157,8 @@ internal sealed class ForwardPass
             _x[i] = (float)row[i];
         }
 
+        // The rotary angles depend only on the position: once per token, not per head and block (P1-R3f).
+        TransformerMath.RopeAngles(Position, _p.RopeDimensionCount, _p.RopeFrequencyBase, _ropeCos, _ropeSin);
         for (int b = 0; b < _weights.Blocks.Count; b++)
         {
             Attention(b, _weights.Blocks[b]);
@@ -164,18 +169,20 @@ internal sealed class ForwardPass
     private void Attention(int blockIndex, BitNetBlock block)
     {
         TransformerMath.RmsNorm(_x, block.AttentionNorm, _p.RmsNormEpsilon, _normed);
-        Linear(block.Query, _normed, _q);
-        Linear(block.Key, _normed, _k);
-        Linear(block.Value, _normed, _v);
+        // Query, key and value read the same input: it is quantized once (P1-R3f).
+        float scale = Quantize(block.Query, _normed);
+        Linear(block.Query, scale, _q);
+        Linear(block.Key, scale, _k);
+        Linear(block.Value, scale, _v);
 
         for (int h = 0; h < _p.HeadCount; h++)
         {
-            TransformerMath.RopeNeox(_q.AsSpan(h * _headDimension, _headDimension), Position, _p.RopeDimensionCount, _p.RopeFrequencyBase);
+            TransformerMath.RopeNeox(_q.AsSpan(h * _headDimension, _headDimension), _ropeCos, _ropeSin);
         }
 
         for (int h = 0; h < _p.KeyValueHeadCount; h++)
         {
-            TransformerMath.RopeNeox(_k.AsSpan(h * _headDimension, _headDimension), Position, _p.RopeDimensionCount, _p.RopeFrequencyBase);
+            TransformerMath.RopeNeox(_k.AsSpan(h * _headDimension, _headDimension), _ropeCos, _ropeSin);
         }
 
         _cache.Write(blockIndex, _k, _v);
@@ -235,8 +242,10 @@ internal sealed class ForwardPass
     private void FeedForward(BitNetBlock block)
     {
         TransformerMath.RmsNorm(_x, block.FeedForwardNorm, _p.RmsNormEpsilon, _normed);
-        Linear(block.Gate, _normed, _gate);
-        Linear(block.Up, _normed, _up);
+        // Gate and up read the same input: it is quantized once (P1-R3f).
+        float scale = Quantize(block.Gate, _normed);
+        Linear(block.Gate, scale, _gate);
+        Linear(block.Up, scale, _up);
         for (int i = 0; i < _gate.Length; i++)
         {
             float relu = MathF.Max(_gate[i], 0f);
@@ -252,11 +261,17 @@ internal sealed class ForwardPass
     }
 
     // output = W input, rows split across the workers. The input is quantized once, here, before the split.
-    private void Linear(TernaryLinear weight, float[] input, float[] output)
+    private void Linear(TernaryLinear weight, float[] input, float[] output) => Linear(weight, Quantize(weight, input), output);
+
+    // Quantizes an input into the shared scratch; returns its scale. Products that read the same input reuse it.
+    private float Quantize(TernaryLinear weight, float[] input) => weight.Quantize(input, _quantized);
+
+    // output = W q for the input last quantized, which must have this weight's input length.
+    private void Linear(TernaryLinear weight, float activationScale, float[] output)
     {
         _linear.Weight = weight;
         _linear.Output = output;
-        _linear.ActivationScale = weight.Quantize(input, _quantized);
+        _linear.ActivationScale = activationScale;
         _workers.Run(_linear, weight.Outputs);
     }
 

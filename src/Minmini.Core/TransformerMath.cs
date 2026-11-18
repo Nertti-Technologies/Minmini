@@ -35,18 +35,40 @@ internal static class TransformerMath
     /// </summary>
     public static void RopeNeox(Span<float> head, int position, int dimensions, float frequencyBase)
     {
+        Span<float> cos = stackalloc float[dimensions / 2];
+        Span<float> sin = stackalloc float[dimensions / 2];
+        RopeAngles(position, dimensions, frequencyBase, cos, sin);
+        RopeNeox(head, cos, sin);
+    }
+
+    /// <summary>
+    /// The cosines and sines <see cref="RopeNeox(Span{float}, int, int, float)"/> uses for one position, by the same
+    /// float operations in the same order, so applying them gives the same bits. They depend only on the position, so
+    /// the forward pass computes them once per token rather than once per head and block (P1-R3f).
+    /// </summary>
+    public static void RopeAngles(int position, int dimensions, float frequencyBase, Span<float> cos, Span<float> sin)
+    {
         int half = dimensions / 2;
         float thetaScale = MathF.Pow(frequencyBase, -2f / dimensions);
         float theta = position;
         for (int i = 0; i < half; i++)
         {
-            float cos = MathF.Cos(theta);
-            float sin = MathF.Sin(theta);
+            cos[i] = MathF.Cos(theta);
+            sin[i] = MathF.Sin(theta);
+            theta *= thetaScale;
+        }
+    }
+
+    /// <summary>Rotates one head by precomputed angles from <see cref="RopeAngles"/>.</summary>
+    public static void RopeNeox(Span<float> head, ReadOnlySpan<float> cos, ReadOnlySpan<float> sin)
+    {
+        int half = cos.Length;
+        for (int i = 0; i < half; i++)
+        {
             float x0 = head[i];
             float x1 = head[i + half];
-            head[i] = (x0 * cos) - (x1 * sin);
-            head[i + half] = (x0 * sin) + (x1 * cos);
-            theta *= thetaScale;
+            head[i] = (x0 * cos[i]) - (x1 * sin[i]);
+            head[i + half] = (x0 * sin[i]) + (x1 * cos[i]);
         }
     }
 
