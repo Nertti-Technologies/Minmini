@@ -196,6 +196,34 @@ public sealed class RowWorkersTests
     }
 }
 
+/// <summary>P3-T06: the kernel benchmark checks what it times.</summary>
+public sealed class KernelBenchmarkTests
+{
+    [Fact]
+    public void The_shapes_are_the_official_models_four_products()
+    {
+        Assert.Equal(
+            [(2560, 2560), (640, 2560), (6912, 2560), (2560, 6912)],
+            KernelBenchmark.OfficialShapes.Select(s => (s.Rows, s.Inputs)));
+    }
+
+    [Theory]
+    [InlineData(1)]
+    [InlineData(3)]
+    public void Every_timing_matches_the_scalar_kernel_and_has_one_value_per_run(int threads)
+    {
+        var shape = new KernelBenchmark.Shape("test", 300, 256);
+        KernelBenchmark.Timing timing = KernelBenchmark.Measure("scalar", shape, threads, warmup: 1, runs: 4, TimeSpan.FromMilliseconds(1), TestContext.Current.CancellationToken);
+        Assert.True(timing.MatchesScalar);
+        Assert.Equal(4, timing.Nanoseconds.Count);
+        Assert.All(timing.Nanoseconds, ns => Assert.True(ns > 0));
+        Assert.Equal(threads, timing.Threads);
+    }
+
+    [Fact]
+    public void Scalar_is_always_offered() => Assert.Equal("scalar", KernelBenchmark.Kernels()[^1]);
+}
+
 /// <summary>
 /// The first time a thread waits for a worker, the runtime sets up its lock and wait state once (measured 19 Nov 2026:
 /// 128 bytes on .NET 10, 512 on .NET 11, then 0 on every later wait). Whether a run waits depends on timing, so

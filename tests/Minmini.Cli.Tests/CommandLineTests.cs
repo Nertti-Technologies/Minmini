@@ -200,6 +200,35 @@ public sealed class CommandLineTests : IDisposable
         Assert.DoesNotContain("not measured prompt speed", report, StringComparison.Ordinal);
     }
 
+    // P3-T06: kernel speed alone, no model loaded; every setup checked against the scalar kernel on one thread.
+    [Fact]
+    public async Task Bench_kernels_times_every_shape_and_thread_count_without_a_model()
+    {
+        int code = await Run("bench", "--kernels", "--runs", "1", "--warmup", "0", "--threads", "1,2");
+        Assert.True(code == CommandLine.Success, _error.ToString());
+        Assert.Null(_loaded);
+        string report = _output.ToString();
+        Assert.StartsWith("minmini bench --kernels ", report, StringComparison.Ordinal);
+        foreach (string shape in new[] { "2560 x 2560", "640 x 2560", "6912 x 2560", "2560 x 6912" })
+        {
+            Assert.Matches($@"scalar\s+\S.*{shape}\s+1\s+\d+", report);
+            Assert.Matches($@"scalar\s+\S.*{shape}\s+2\s+\d+", report);
+        }
+
+        Assert.DoesNotContain("OUTPUT DIFFERS", report, StringComparison.Ordinal);
+        Assert.Contains("not a publishable result", report, StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData("-m", "x.gguf")]
+    [InlineData("-p", "Hi")]
+    [InlineData("--cache", "c")]
+    public async Task Bench_kernels_refuses_model_options(string option, string value)
+    {
+        Assert.Equal(CommandLine.Usage, await Run("bench", "--kernels", option, value));
+        Assert.Null(_loaded);
+    }
+
     [Theory]
     [InlineData("0")]
     [InlineData("1,1")]

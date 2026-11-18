@@ -25,6 +25,7 @@ internal sealed class CommandLine(Func<ModelSource, ModelOptions, CancellationTo
     // Every command takes --help; it counts only where an option can stand, so `-p --help` is a prompt (P4-R3c).
     private static readonly Dictionary<string, char?> s_helpFlag = new() { ["help"] = 'h' };
     private static readonly Dictionary<string, char?> s_runFlags = new() { ["help"] = 'h', ["quiet"] = 'q' };
+    private static readonly Dictionary<string, char?> s_benchFlags = new() { ["help"] = 'h', ["kernels"] = null };
 
     private static readonly Dictionary<string, char?> s_runOptions = new(s_modelOptions)
     {
@@ -70,7 +71,7 @@ internal sealed class CommandLine(Func<ModelSource, ModelOptions, CancellationTo
 
                 case "bench":
                 {
-                    Arguments arguments = Arguments.Parse(rest, s_benchOptions, s_helpFlag);
+                    Arguments arguments = Arguments.Parse(rest, s_benchOptions, s_benchFlags);
                     return arguments.Has("help") ? await HelpAsync(command, cancellationToken).ConfigureAwait(false) : await BenchAsync(arguments, args, cancellationToken).ConfigureAwait(false);
                 }
 
@@ -225,6 +226,11 @@ internal sealed class CommandLine(Func<ModelSource, ModelOptions, CancellationTo
 
     private async Task<int> BenchAsync(Arguments arguments, IReadOnlyList<string> args, CancellationToken cancellationToken)
     {
+        if (arguments.Has("kernels"))
+        {
+            return await KernelBenchAsync(arguments, args, cancellationToken).ConfigureAwait(false);
+        }
+
         string prompt = arguments.Text("prompt") ?? DefaultBenchPrompt;
         int maxTokens = arguments.Integer("max-tokens", 2, int.MaxValue) ?? 64;
         int runs = arguments.Integer("runs", 1, 10_000) ?? 10;
@@ -250,6 +256,86 @@ internal sealed class CommandLine(Func<ModelSource, ModelOptions, CancellationTo
         }
 
         return Success;
+    }
+
+    // ADR-003 kernel speed: each kernel this CPU runs, on the official model's four shapes, at each thread count
+    // (default 1 and all logical processors). Runs on a dedicated thread: it is CPU-bound for many seconds.
+    private async Task<int> KernelBenchAsync(Arguments arguments, IReadOnlyList<string> args, CancellationToken cancellationToken)
+    {
+        foreach (string option in new[] { "model", "prompt", "max-tokens", "context", "cache" })
+        {
+            if (arguments.Text(option) is not null)
+            {
+                throw new UsageException($"--kernels measures the kernels alone, without a model; --{option} does not apply. It takes --runs, --warmup and --threads.");
+            }
+        }
+
+        int runs = arguments.Integer("runs", 1, 10_000) ?? 10;
+        int warmup = arguments.Integer("warmup", 0, 10_000) ?? 1;
+        int[] threadCounts = arguments.Text("threads") is null
+            ? [.. new[] { 1, Environment.ProcessorCount }.Distinct()]
+            : [.. ThreadCounts(arguments.Text("threads")).Select(t => t!.Value)];
+
+        var timings = await Task.Factory.StartNew(
+            () =>
+            {
+                var all = new List<KernelBenchmark.Timing>();
+                foreach (string kernel in KernelBenchmark.Kernels())
+                {
+                    foreach (KernelBenchmark.Shape shape in KernelBenchmark.OfficialShapes)
+                    {
+                        foreach (int threads in threadCounts)
+                        {
+                            all.Add(KernelBenchmark.Measure(kernel, shape, threads, warmup, runs, KernelRunLength, cancellationToken));
+                        }
+                    }
+                }
+
+                return all;
+            },
+            cancellationToken,
+            TaskCreationOptions.LongRunning,
+            TaskScheduler.Default).ConfigureAwait(false);
+
+        await Line(output, KernelBenchReport(args, warmup, runs, timings), cancellationToken).ConfigureAwait(false);
+        if (timings.Any(t => !t.MatchesScalar))
+        {
+            await Line(error, "minmini: a kernel's output differed from the scalar kernel on one thread; its timings are not valid.", cancellationToken).ConfigureAwait(false);
+            return Failed;
+        }
+
+        return Success;
+    }
+
+    /// <summary>Shortest measured run: long against timer resolution and thread hand-offs. An estimate.</summary>
+    private static readonly TimeSpan KernelRunLength = TimeSpan.FromMilliseconds(100);
+
+    private static string KernelBenchReport(IReadOnlyList<string> args, int warmup, int runs, List<KernelBenchmark.Timing> timings)
+    {
+        var report = new System.Text.StringBuilder();
+        void Line(FormattableString text) => report.AppendLine(text.ToString(CultureInfo.InvariantCulture));
+        Line($"minmini bench --kernels {Version()}");
+        Line($"machine      {RuntimeInformation.ProcessArchitecture}, {RuntimeInformation.OSDescription}, {Environment.ProcessorCount} logical processors, {RuntimeInformation.FrameworkDescription}");
+        Line($"cpu features {KernelBenchmark.Features}");
+        Line($"command      minmini {string.Join(' ', args)}");
+        Line($"method       ns per matrix-vector product; synthetic ternary weights and int8 activations (fixed seed) in the official model's shapes; rows split across threads as in generation");
+        Line($"runs         {runs} measured of at least {KernelRunLength.TotalMilliseconds:0} ms each, {warmup} warm-up discarded; output checked equal to the scalar kernel on one thread");
+        Line($"{"kernel",-8}{"shape",-11}{"rows x inputs",15}{"threads",8}{"median ns",13}{"min",13}{"max",13}{"spread",8}{"weights/ns",12}");
+        foreach (KernelBenchmark.Timing t in timings)
+        {
+            double[] sorted = [.. t.Nanoseconds.Order()];
+            double median = sorted.Length % 2 == 1 ? sorted[sorted.Length / 2] : (sorted[(sorted.Length / 2) - 1] + sorted[sorted.Length / 2]) / 2;
+            double spread = median > 0 ? (sorted[^1] - sorted[0]) / median : 0;
+            double weightsPerNs = (double)t.Shape.Rows * t.Shape.Inputs / median;
+            Line($"{t.Kernel,-8}{t.Shape.Name,-11}{$"{t.Shape.Rows} x {t.Shape.Inputs}",15}{t.Threads,8}{median,13:0}{sorted[0],13:0}{sorted[^1],13:0}{spread,8:0%}{weightsPerNs,12:0.00}{(t.MatchesScalar ? "" : "  OUTPUT DIFFERS")}");
+        }
+
+        if (runs < 10)
+        {
+            Line($"note         fewer than 10 measured runs: not a publishable result under ADR-003");
+        }
+
+        return report.ToString();
     }
 
     // A comma-separated list of distinct thread counts, or one null for the default.
@@ -435,6 +521,7 @@ internal sealed class CommandLine(Func<ModelSource, ModelOptions, CancellationTo
             """,
         "bench" => """
             Usage: minmini bench -m <model> [options]
+                   minmini bench --kernels [--runs <n>] [--warmup <n>] [--threads <n,...>]
 
             Times greedy generation as in ADR-003: warm-up runs are discarded, then median, min, max and spread of
             the measured runs. Publish only results from at least 10 runs on mains power with nothing else heavy running.
@@ -444,7 +531,10 @@ internal sealed class CommandLine(Func<ModelSource, ModelOptions, CancellationTo
                   --max-tokens <n>    tokens per run (default 64)
                   --runs <n>          measured runs (default 10)
                   --warmup <n>        discarded runs first (default 1)
-                  --threads <n,...>   thread counts to compare, one report each (default: one per logical processor)
+                  --threads <n,...>   thread counts to compare, one report each (default: one per logical processor;
+                                      with --kernels: 1 and one per logical processor)
+                  --kernels           time each kernel alone (ns per matrix-vector product) on the official
+                                      model's shapes instead of generation; needs no model
                   --context <n>, --cache <folder>   as for run
 
             """,

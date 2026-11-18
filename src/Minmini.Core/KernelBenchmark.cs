@@ -1,0 +1,115 @@
+using System.Diagnostics;
+using Minmini.Kernels;
+
+namespace Minmini;
+
+/// <summary>
+/// Kernel speed for <c>minmini bench --kernels</c> (ADR-003: nanoseconds per matrix-vector product, per kernel, in
+/// isolation; P3-T06). Synthetic ternary weights and int8 activations from a fixed seed, in the official model's
+/// matrix shapes, split across threads exactly as generation splits them. Every timed setup must produce the same
+/// integers as the scalar kernel on one thread, or it is reported as not matching. Reached by the CLI through the
+/// coupling note in Minmini.Core.csproj.
+/// </summary>
+internal static class KernelBenchmark
+{
+    /// <summary>One matrix shape: output rows by inputs per row.</summary>
+    internal sealed record Shape(string Name, int Rows, int Inputs);
+
+    /// <summary>One kernel, shape and thread count: nanoseconds per product for each measured run.</summary>
+    internal sealed record Timing(string Kernel, Shape Shape, int Threads, IReadOnlyList<double> Nanoseconds, bool MatchesScalar);
+
+    /// <summary>
+    /// The four ternary product shapes of the official 2B model (embedding 2,560, 5 key/value heads of 128, feed-forward
+    /// 6,912), from the published model configuration.
+    /// </summary>
+    public static IReadOnlyList<Shape> OfficialShapes { get; } =
+    [
+        new("q, o", 2560, 2560),
+        new("k, v", 640, 2560),
+        new("gate, up", 6912, 2560),
+        new("down", 2560, 6912),
+    ];
+
+    /// <summary>The CPU features the runtime reports, for the report header.</summary>
+    public static string Features => CpuFeatures.Detect().ToString();
+
+    /// <summary>Names of the kernels this CPU can run, fastest first.</summary>
+    public static IReadOnlyList<string> Kernels() => [.. Supported().Select(c => c.Name)];
+
+    /// <summary>
+    /// Times one kernel on one shape: <paramref name="warmup"/> discarded runs, then <paramref name="runs"/> runs of at
+    /// least <paramref name="runLength"/> each, repeating the product enough times to fill it.
+    /// </summary>
+    public static Timing Measure(string kernel, Shape shape, int threads, int warmup, int runs, TimeSpan runLength, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(shape);
+        ITernaryKernel chosen = Supported().First(c => c.Name == kernel).Create();
+        (byte[] packed, sbyte[] activations) = Data(shape);
+        int[] expected = new int[shape.Rows];
+        new ScalarTernaryKernel().MultiplyRows(packed, activations, expected);
+
+        int[] output = new int[shape.Rows];
+        var job = new ProductJob(chosen, packed, activations, output, shape.Inputs / 4);
+        using var workers = new RowWorkers(threads);
+        workers.Run(job, shape.Rows);
+        bool matches = output.AsSpan().SequenceEqual(expected);
+
+        // Products per run: enough to fill the run length, from the time of one product.
+        long one = Stopwatch.GetTimestamp();
+        workers.Run(job, shape.Rows);
+        double oneSeconds = Math.Max(Stopwatch.GetElapsedTime(one).TotalSeconds, 1e-7);
+        int products = (int)Math.Clamp(Math.Ceiling(runLength.TotalSeconds / oneSeconds), 1, 1_000_000);
+
+        var nanoseconds = new List<double>(runs);
+        for (int run = 0; run < warmup + runs; run++)
+        {
+            long start = Stopwatch.GetTimestamp();
+            for (int i = 0; i < products; i++)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                workers.Run(job, shape.Rows);
+            }
+
+            double elapsed = Stopwatch.GetElapsedTime(start).TotalNanoseconds;
+            if (run >= warmup)
+            {
+                nanoseconds.Add(elapsed / products);
+            }
+        }
+
+        matches &= output.AsSpan().SequenceEqual(expected);
+        return new Timing(kernel, shape, threads, nanoseconds, matches);
+    }
+
+    private static IEnumerable<KernelSelector.Candidate> Supported()
+    {
+        CpuFeatures features = CpuFeatures.Detect();
+        return KernelSelector.Candidates.Where(c => c.Supports(features));
+    }
+
+    // Fixed-seed weights with every 2-bit code 0, 1 or 2 (-1, 0, +1), and activations over the full int8 range the
+    // quantizer produces.
+    private static (byte[] Packed, sbyte[] Activations) Data(Shape shape)
+    {
+        var random = new Random(20261119);
+        byte[] packed = new byte[(long)shape.Rows * (shape.Inputs / 4)];
+        for (int i = 0; i < packed.Length; i++)
+        {
+            packed[i] = (byte)(random.Next(3) | (random.Next(3) << 2) | (random.Next(3) << 4) | (random.Next(3) << 6));
+        }
+
+        sbyte[] activations = new sbyte[shape.Inputs];
+        for (int i = 0; i < activations.Length; i++)
+        {
+            activations[i] = (sbyte)random.Next(-127, 128);
+        }
+
+        return (packed, activations);
+    }
+
+    private sealed class ProductJob(ITernaryKernel kernel, byte[] packed, sbyte[] activations, int[] output, int rowBytes) : RowJob
+    {
+        protected override void Run(int start, int end) =>
+            kernel.MultiplyRows(packed.AsSpan(start * rowBytes, (end - start) * rowBytes), activations, output.AsSpan(start, end - start));
+    }
+}
