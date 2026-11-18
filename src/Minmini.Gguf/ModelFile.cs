@@ -20,6 +20,15 @@ public static class ModelFile
         FileStream? stream = null;
         try
         {
+            // Opening a named pipe blocks until something writes to it, and devices never end. Both report length 0,
+            // so checking the length first refuses them without opening (P1-R3c). The stream's own length is checked
+            // again after opening, so a file swapped in between is still validated.
+            var info = new FileInfo(path);
+            if (info.Exists && info.Length < GgufHeaderReader.MinimumHeaderBytes)
+            {
+                throw GgufHeaderReader.TooShort(info.Length);
+            }
+
             stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read, bufferSize: 1 << 16, FileOptions.SequentialScan);
             (BitNetHyperparameters hyperparameters, TokenizerMetadata tokenizer, IReadOnlyList<TensorInfo> tensors) = Validate(stream);
             var model = new ReadOnlyModelFile(stream, hyperparameters, tokenizer, tensors);

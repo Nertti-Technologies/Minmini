@@ -98,3 +98,50 @@ public sealed class ModelFileReadTests : IDisposable
         });
     }
 }
+
+public sealed class SpecialFileTests
+{
+    [Fact]
+    public async Task A_named_pipe_is_refused_without_blocking()
+    {
+        if (OperatingSystem.IsWindows())
+        {
+            Assert.Skip("Windows has no named pipes in the file system.");
+        }
+
+        string path = Path.Combine(Path.GetTempPath(), $"minmini-{Guid.NewGuid():N}.pipe");
+        using (var mkfifo = System.Diagnostics.Process.Start("mkfifo", path))
+        {
+            await mkfifo.WaitForExitAsync(TestContext.Current.CancellationToken);
+            Assert.Equal(0, mkfifo.ExitCode);
+        }
+
+        try
+        {
+            // Without the check, opening blocks until a writer appears; a test that hangs is the failure.
+            Task<ModelFileException> open = Task.Run(() => Assert.Throws<ModelFileException>(() => ModelFile.Open(path)), TestContext.Current.CancellationToken);
+            Task done = await Task.WhenAny(open, Task.Delay(TimeSpan.FromSeconds(10), TestContext.Current.CancellationToken));
+            Assert.Same(open, done);
+            Assert.Equal(ModelFileErrorCodes.NotGguf, (await open).Code);
+        }
+        finally
+        {
+            File.Delete(path);
+        }
+    }
+
+    [Fact]
+    public void A_device_is_refused()
+    {
+        if (OperatingSystem.IsWindows())
+        {
+            Assert.Skip("Windows devices have no file-system path.");
+        }
+
+        Assert.Equal(ModelFileErrorCodes.NotGguf, Assert.Throws<ModelFileException>(() => ModelFile.Open("/dev/zero")).Code);
+    }
+
+    [Fact]
+    public void A_directory_is_an_io_error() =>
+        Assert.Equal(ModelFileErrorCodes.Io, Assert.Throws<ModelFileException>(() => ModelFile.Open(Path.GetTempPath())).Code);
+}

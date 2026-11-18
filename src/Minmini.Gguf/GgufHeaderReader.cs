@@ -27,7 +27,7 @@ internal static class GgufHeaderReader
     private const uint Magic = 0x46554747;
 
     // Magic, version, tensor count and metadata count: the smallest possible header.
-    private const int MinimumHeaderBytes = 24;
+    internal const int MinimumHeaderBytes = 24;
 
     // Estimate: the official file has 24 pairs.
     private const ulong MaxMetadataCount = 1_024;
@@ -86,9 +86,7 @@ internal static class GgufHeaderReader
 
         if (reader.Remaining < MinimumHeaderBytes)
         {
-            throw new ModelFileException(
-                ModelFileErrorCodes.NotGguf,
-                $"the file is {reader.Remaining} bytes long, too short for a GGUF header ({MinimumHeaderBytes} bytes). It is not a model file.");
+            throw TooShort(reader.Remaining);
         }
 
         if (reader.ReadUInt32("magic") != Magic)
@@ -292,4 +290,9 @@ internal static class GgufHeaderReader
 
         return true;
     }
+
+    /// <summary>MN1001 for a file too short to hold a GGUF header.</summary>
+    internal static ModelFileException TooShort(long length) => new(
+        ModelFileErrorCodes.NotGguf,
+        $"the file is {length} bytes long, too short for a GGUF header ({MinimumHeaderBytes} bytes). It is not a model file.");
 }
