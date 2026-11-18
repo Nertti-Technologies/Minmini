@@ -36,4 +36,9 @@ dotnet build Minmini.slnx -c Release --no-incremental
 step "Test"
 dotnet test --solution Minmini.slnx -c Release --no-build
 
+# Parity tests need golden data kept outside the repository (decision 11); without it they are skipped.
+if [ -z "${MINMINI_FIXTURES:-}" ]; then
+    printf '\nNote: parity tests were skipped (MINMINI_FIXTURES is unset). A skip is not a pass at a phase gate.\n'
+fi
+
 printf '\nGate passed.\n'
