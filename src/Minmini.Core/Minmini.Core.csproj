@@ -25,5 +25,9 @@
     <!-- Load the tiny synthetic model with a test manifest. -->
     <InternalsVisibleTo Include="Minmini.Extensions.AI.Tests" />
     <InternalsVisibleTo Include="Minmini.Cli.Tests" />
+    <!-- Tight coupling, on purpose (P3-T06): `minmini bench` reads TernaryModel.PromptTokenCount to report prompt
+         speed. The count depends on the internal chat format, which is not public API; making it public only for a
+         benchmark would add a contract for one tool. What breaks if separated: the bench report loses prompt speed. -->
+    <InternalsVisibleTo Include="minmini" />
   </ItemGroup>
 </Project>

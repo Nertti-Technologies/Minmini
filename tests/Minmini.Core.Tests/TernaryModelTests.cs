@@ -241,6 +241,18 @@ public sealed class TernaryModelTests : IDisposable
             await Collect(all.GenerateAsync(s_hello, options, TestContext.Current.CancellationToken)));
     }
 
+    // P3-T06: the bench's prompt length is the chat-formatted conversation, longer than the bare text.
+    [Fact]
+    public async Task The_prompt_token_count_is_the_formatted_conversation()
+    {
+        using TernaryModel model = await Load(cancellationToken: TestContext.Current.CancellationToken);
+        int bare = model.Tokenizer.Encode("Hello there").Count;
+        int formatted = model.PromptTokenCount([new ChatTurn(ChatTurnRole.User, "Hello there")]);
+        int longer = model.PromptTokenCount([new ChatTurn(ChatTurnRole.User, "Hello there, again")]);
+        Assert.True(formatted > bare, $"{formatted} formatted vs {bare} bare");
+        Assert.Equal(model.Tokenizer.Encode("Hello there, again").Count - bare, longer - formatted);
+    }
+
     private sealed class RecordingSampler(ISampler inner, List<int[]> histories) : ISampler
     {
         public int Sample(ReadOnlySpan<float> logits, ReadOnlySpan<int> history)

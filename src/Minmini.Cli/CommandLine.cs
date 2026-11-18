@@ -137,7 +137,8 @@ internal sealed class CommandLine(Func<ModelSource, ModelOptions, CancellationTo
         !File.Exists(model) && !Path.IsPathRooted(model) && !model.EndsWith(".gguf", StringComparison.OrdinalIgnoreCase)
             && model.Count(c => c == '/') == 1 && !model.StartsWith('.') && !model.Contains('\\', StringComparison.Ordinal);
 
-    private async Task<TernaryModel> LoadAsync(Arguments arguments, CancellationToken cancellationToken)
+    // `threads`, when given, replaces --threads: bench parses its own list of counts.
+    private async Task<TernaryModel> LoadAsync(Arguments arguments, CancellationToken cancellationToken, int? threads = null)
     {
         string model = arguments.Required("model");
         if (string.IsNullOrWhiteSpace(model) || model.Contains('\0', StringComparison.Ordinal))
@@ -149,7 +150,7 @@ internal sealed class CommandLine(Func<ModelSource, ModelOptions, CancellationTo
         var options = new ModelOptions
         {
             ContextTokens = arguments.Integer("context", 2, int.MaxValue),
-            Threads = arguments.Integer("threads", 1, Environment.ProcessorCount),
+            Threads = threads ?? arguments.Integer("threads", 1, Environment.ProcessorCount),
             CacheDirectory = arguments.Text("cache"),
 
             // About every tenth of the file, so a slow download still shows it is moving.
@@ -229,14 +230,61 @@ internal sealed class CommandLine(Func<ModelSource, ModelOptions, CancellationTo
         int runs = arguments.Integer("runs", 1, 10_000) ?? 10;
         int warmup = arguments.Integer("warmup", 0, 10_000) ?? 1;
 
+        // ADR-003 asks for 1 thread, the performance cores and all cores; --threads 1,12,16 runs each in turn.
+        List<int?> threadCounts = ThreadCounts(arguments.Text("threads"));
+
         // Greedy, so every run does identical work (ADR-003 fairness rules).
         var generation = new GenerationOptions { Sampling = SamplingOptions.Greedy, MaxTokens = maxTokens };
         ChatTurn[] turns = [new(ChatTurnRole.User, prompt)];
 
+        int? replyTokens = null;
+        foreach (int? threads in threadCounts)
+        {
+            int code = await BenchOnceAsync(arguments, args, threads, prompt, turns, generation, runs, warmup, replyTokens, cancellationToken).ConfigureAwait(false);
+            if (code < 0)
+            {
+                return Failed;
+            }
+
+            replyTokens = code;
+        }
+
+        return Success;
+    }
+
+    // A comma-separated list of distinct thread counts, or one null for the default.
+    private static List<int?> ThreadCounts(string? text)
+    {
+        if (text is null)
+        {
+            return [null];
+        }
+
+        var counts = new List<int?>();
+        foreach (string part in text.Split(','))
+        {
+            if (!int.TryParse(part, NumberStyles.None, CultureInfo.InvariantCulture, out int count) || count < 1 || count > Environment.ProcessorCount || counts.Contains(count))
+            {
+                throw new UsageException($"--threads must be distinct whole numbers from 1 to {Environment.ProcessorCount}, separated by commas.");
+            }
+
+            counts.Add(count);
+        }
+
+        return counts;
+    }
+
+    // One load and its runs at one thread count; prints its report. Returns the reply's token count, or -1 if the
+    // runs were not comparable, which includes a different count from an earlier thread count: greedy output must
+    // not depend on threads.
+    private async Task<int> BenchOnceAsync(
+        Arguments arguments, IReadOnlyList<string> args, int? threads, string prompt, ChatTurn[] turns, GenerationOptions generation, int runs, int warmup, int? replyTokens, CancellationToken cancellationToken)
+    {
         long start = Stopwatch.GetTimestamp();
-        TernaryModel model = await LoadAsync(arguments, cancellationToken).ConfigureAwait(false);
+        TernaryModel model = await LoadAsync(arguments, cancellationToken, threads).ConfigureAwait(false);
         await using System.Runtime.CompilerServices.ConfiguredAsyncDisposable disposeModel = model.ConfigureAwait(false);
         TimeSpan load = Stopwatch.GetElapsedTime(start);
+        int promptTokens = model.PromptTokenCount(turns);
 
         var measured = new List<(Reply Reply, long PeakBytes)>();
         for (int i = 0; i < warmup + runs; i++)
@@ -252,19 +300,19 @@ internal sealed class CommandLine(Func<ModelSource, ModelOptions, CancellationTo
             if (i >= warmup)
             {
                 measured.Add((reply, peak));
-                if (reply.Tokens != measured[0].Reply.Tokens)
+                if (reply.Tokens != (replyTokens ?? measured[0].Reply.Tokens))
                 {
-                    await Line(error, "minmini: greedy runs produced different token counts, so they are not comparable. Nothing was reported.", cancellationToken).ConfigureAwait(false);
-                    return Failed;
+                    await Line(error, "minmini: greedy runs produced different token counts, so they are not comparable. Nothing more was reported.", cancellationToken).ConfigureAwait(false);
+                    return -1;
                 }
             }
         }
 
-        await Line(output, BenchReport(model, args, prompt == DefaultBenchPrompt, load, warmup, measured), cancellationToken).ConfigureAwait(false);
-        return Success;
+        await Line(output, BenchReport(model, args, prompt == DefaultBenchPrompt, load, warmup, promptTokens, measured), cancellationToken).ConfigureAwait(false);
+        return measured[0].Reply.Tokens;
     }
 
-    private static string BenchReport(TernaryModel model, IReadOnlyList<string> args, bool defaultPrompt, TimeSpan load, int warmup, List<(Reply Reply, long PeakBytes)> runs)
+    private static string BenchReport(TernaryModel model, IReadOnlyList<string> args, bool defaultPrompt, TimeSpan load, int warmup, int promptTokens, List<(Reply Reply, long PeakBytes)> runs)
     {
         // The prompt is user text: the report, which is meant to be published, shows its length, not the text.
         var command = new List<string>();
@@ -287,12 +335,14 @@ internal sealed class CommandLine(Func<ModelSource, ModelOptions, CancellationTo
         Line($"machine      {RuntimeInformation.ProcessArchitecture}, {RuntimeInformation.OSDescription}, {Environment.ProcessorCount} logical processors, {RuntimeInformation.FrameworkDescription}");
         Line($"command      minmini {string.Join(' ', command)}{(defaultPrompt ? "  (default prompt)" : "")}");
         Line($"load         {load.TotalSeconds:0.00} s (one load)");
-        Line($"runs         {runs.Count} measured, {warmup} warm-up discarded; greedy; {runs[0].Reply.Tokens} tokens each");
+        Line($"runs         {runs.Count} measured, {warmup} warm-up discarded; greedy; prompt {promptTokens} tokens; reply {runs[0].Reply.Tokens} tokens each");
         Line($"{"",-27}{"median",10}{"min",10}{"max",10}{"spread",9}");
         Stat(report, "first token (s)", runs.Select(r => r.Reply.FirstToken.TotalSeconds), "0.000");
+        Stat(report, "prompt (tok/s)", runs.Select(r => promptTokens / r.Reply.FirstToken.TotalSeconds), "0.00");
         Stat(report, "generation (tok/s)", runs.Select(r => r.Reply.GenerationSpeed), "0.00");
         Stat(report, "peak memory (MB)", runs.Select(r => r.PeakBytes / 1_000_000.0), "0");
-        Line($"not measured prompt speed (needs the prompt token count) and kernel speed (Phase 3 micro-benchmarks)");
+        Line($"prompt speed is prompt tokens over the time to the first reply token, which includes that token's output head and sampling");
+        Line($"not measured kernel speed (Phase 3 micro-benchmarks)");
         Line($"peak memory is the process working set, sampled every {PeakMemorySampler.Interval.TotalMilliseconds:0} ms; record the CPU model by hand");
         if (runs.Count < 10)
         {
@@ -394,7 +444,8 @@ internal sealed class CommandLine(Func<ModelSource, ModelOptions, CancellationTo
                   --max-tokens <n>    tokens per run (default 64)
                   --runs <n>          measured runs (default 10)
                   --warmup <n>        discarded runs first (default 1)
-                  --context <n>, --threads <n>, --cache <folder>   as for run
+                  --threads <n,...>   thread counts to compare, one report each (default: one per logical processor)
+                  --context <n>, --cache <folder>   as for run
 
             """,
         _ => """

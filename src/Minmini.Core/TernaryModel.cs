@@ -37,6 +37,17 @@ public sealed class TernaryModel : IDisposable, IAsyncDisposable
     /// <summary>The model's tokenizer.</summary>
     public ModelTokenizer Tokenizer => _tokenizer;
 
+    /// <summary>
+    /// Tokens the conversation becomes in the model's chat format, including the assistant prefix the reply follows:
+    /// the positions processed before the first reply token. For <c>minmini bench</c>'s prompt speed (P3-T06); see the
+    /// coupling note in Minmini.Core.csproj.
+    /// </summary>
+    internal int PromptTokenCount(IReadOnlyList<ChatTurn> messages)
+    {
+        _chat.TryEncode(messages, int.MaxValue, CancellationToken.None, out IReadOnlyList<int> tokens);
+        return tokens.Count;
+    }
+
     // Tests replace this to see what a sampler is given; the product always uses the real one.
     internal Func<SamplingOptions, ISampler> CreateSampler { get; set; } = options => new Sampler(options);
 

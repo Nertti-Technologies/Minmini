@@ -185,6 +185,33 @@ public sealed class CommandLineTests : IDisposable
         Assert.Matches(@"kernel scalar, \d+ threads", report);
     }
 
+    // P3-T06: one self-contained report per thread count, each with prompt speed; greedy output is the same on all.
+    [Fact]
+    public async Task Bench_compares_thread_counts_with_one_report_each()
+    {
+        int code = await Run("bench", "-m", _path, "-p", "Hi", "--runs", "1", "--warmup", "0", "--max-tokens", "2", "--threads", "1,2");
+        Assert.True(code == CommandLine.Success, _error.ToString());
+        string report = _output.ToString();
+        Assert.Equal(2, System.Text.RegularExpressions.Regex.Count(report, "^minmini bench ", System.Text.RegularExpressions.RegexOptions.Multiline));
+        Assert.Contains("kernel scalar, 1 threads", report, StringComparison.Ordinal);
+        Assert.Contains("kernel scalar, 2 threads", report, StringComparison.Ordinal);
+        Assert.Equal(2, System.Text.RegularExpressions.Regex.Count(report, @"^prompt \(tok/s\)\s+\d", System.Text.RegularExpressions.RegexOptions.Multiline));
+        Assert.Matches(@"prompt \d+ tokens; reply 2 tokens each", report);
+        Assert.DoesNotContain("not measured prompt speed", report, StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData("0")]
+    [InlineData("1,1")]
+    [InlineData("1,")]
+    [InlineData("one")]
+    [InlineData("1;2")]
+    public async Task Bench_refuses_a_bad_thread_list(string threads)
+    {
+        Assert.Equal(CommandLine.Usage, await Run("bench", "-m", _path, "-p", "Hi", "--runs", "1", "--threads", threads));
+        Assert.Null(_loaded);
+    }
+
     [Fact]
     public async Task The_thread_count_is_passed_on_and_reported()
     {

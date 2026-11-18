@@ -277,7 +277,7 @@ error MN1007: metadata key 'general.architecture' is missing. The file is not a 
 | --- | --- |
 | `run -m <model> -p <prompt>` | Generates a reply. Options: `--system`, `--max-tokens`, `--temperature`, `--top-k`, `--top-p`, `--seed`, `--context`, `--threads`, `--cache`, `-q`/`--quiet`. |
 | `verify -m <model>` | Checks a model completely: structure, metadata, every tensor and the SHA-256. Downloads a hub model first if it is not cached. |
-| `bench -m <model>` | Times greedy generation following the project's benchmark method: warm-up runs discarded, then median, min, max and spread of time to first token, generation speed and peak memory, with the machine and command line. Options: `--prompt`, `--max-tokens`, `--runs` (default 10), `--warmup` (default 1). Prompt speed and kernel speed are not measured yet. |
+| `bench -m <model>` | Times greedy generation following the project's benchmark method: warm-up runs discarded, then median, min, max and spread of time to first token, prompt speed, generation speed and peak memory, with the machine, thread count and command line. Options: `--prompt`, `--max-tokens`, `--runs` (default 10), `--warmup` (default 1), `--threads` (a list such as `1,12,16` gives one report per count; greedy output must match across them). Prompt speed is prompt tokens over the time to the first reply token. Kernel speed is not measured yet. |
 
 `-m` takes a file path or a hub repository; an existing file always wins. Exit codes: 0 success, 1 a Minmini error (its code is printed), 64 a wrong command line, 130 cancelled.
 
