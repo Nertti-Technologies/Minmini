@@ -11,6 +11,9 @@ public static class TokenizerErrorCodes
 
     /// <summary>The vocabulary or merges cannot form a working tokenizer.</summary>
     public const string Vocabulary = "MN2003";
+
+    /// <summary>The model has no known chat format, or its vocabulary lacks the format's control tokens.</summary>
+    public const string ChatFormat = "MN2004";
 }
 
 /// <summary>

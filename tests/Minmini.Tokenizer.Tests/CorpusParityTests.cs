@@ -53,4 +53,43 @@ public sealed class CorpusParityTests
         Assert.True(lines > 0, "The corpus is empty.");
         Assert.True(failures.Count == 0, $"{failures.Count} of {lines} lines differ:\n{string.Join("\n", failures.Take(20))}");
     }
+
+    /// <summary>P2-T02: conversations formatted as the official template renders them (data from the P2-T02 script).</summary>
+    [Fact]
+    public void Conversations_format_to_the_official_ids()
+    {
+        string? root = Environment.GetEnvironmentVariable(GoldenFixtures.EnvironmentVariable);
+        if (string.IsNullOrWhiteSpace(root))
+        {
+            Assert.Skip($"Chat parity data not present: set {GoldenFixtures.EnvironmentVariable}. A skip is not a pass at a gate.");
+        }
+
+        string data = Path.Combine(root, "tokenizer", "chat.jsonl");
+        Assert.True(File.Exists(data), $"{data} is missing; run the P2-T02 chat script.");
+
+        ChatTemplate template;
+        using (IModelFile model = ModelFile.Open(Path.Combine(root, "models", GoldenFixtures.ModelFileName)))
+        {
+            template = ChatTemplate.Create(BpeTokenizer.FromModel(model, PreTokenizer.Llama3), ChatFormat.BitNetB158);
+        }
+
+        var failures = new List<string>();
+        int lines = 0;
+        foreach (string line in File.ReadLines(data))
+        {
+            using JsonDocument entry = JsonDocument.Parse(line);
+            ChatMessage[] messages = [.. entry.RootElement.GetProperty("messages").EnumerateArray().Select(m => new ChatMessage(
+                Enum.Parse<ChatRole>(m[0].GetString() ?? string.Empty, ignoreCase: true), m[1].GetString() ?? string.Empty))];
+            int[] expected = [.. entry.RootElement.GetProperty("ids").EnumerateArray().Select(e => e.GetInt32())];
+            int[] actual = [.. template.Encode(messages)];
+            lines++;
+            if (!actual.SequenceEqual(expected))
+            {
+                failures.Add($"line {lines}: expected [{string.Join(" ", expected)}], got [{string.Join(" ", actual)}]");
+            }
+        }
+
+        Assert.True(lines > 0, "The chat data is empty.");
+        Assert.True(failures.Count == 0, $"{failures.Count} of {lines} conversations differ:\n{string.Join("\n", failures.Take(10))}");
+    }
 }

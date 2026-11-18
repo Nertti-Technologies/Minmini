@@ -130,6 +130,20 @@ public sealed class BpeTokenizer : ITokenizer
         return new BpeTokenizer(metadata, tokens, special, ordinary, byteTokens, merges);
     }
 
+    /// <summary>Returns the ID of the control or user-defined token with exactly this text, or null.</summary>
+    internal int? FindControlToken(string text)
+    {
+        for (int id = 0; id < _tokens.Length; id++)
+        {
+            if (_special[id] && string.Equals(_tokens[id], text, StringComparison.Ordinal))
+            {
+                return id;
+            }
+        }
+
+        return null;
+    }
+
     /// <inheritdoc />
     public IReadOnlyList<int> Encode(string text)
     {
