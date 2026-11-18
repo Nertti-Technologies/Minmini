@@ -11,6 +11,8 @@ namespace Minmini;
 /// Each row is computed by the same code whichever thread runs it, and rows never combine, so results are bit for bit
 /// those of one thread. Worker threads are dedicated (ADR-002): CPU-bound work never occupies the caller's
 /// thread-pool threads. Steady state allocates nothing: jobs are reused, and only the job list's capacity grows.
+/// Workers start when a product first needs them and end after <see cref="DefaultIdleTimeout"/> (by default) without work, so an idle or
+/// forgotten model holds no threads, and the set can be collected once its model is (P3-R2 L1, L2).
 /// </remarks>
 internal sealed class RowWorkers : IDisposable
 {
@@ -23,21 +25,41 @@ internal sealed class RowWorkers : IDisposable
     // Chunks per thread, so a thread that starts late or runs slower is not left with a large share. An estimate.
     private const int ChunksPerThread = 4;
 
+    /// <summary>
+    /// How long a worker waits for work before it ends: long against the gap between two tokens (well under a second
+    /// on the scalar kernel), short against a host keeping an idle model loaded. An estimate.
+    /// </summary>
+    public static readonly TimeSpan DefaultIdleTimeout = TimeSpan.FromSeconds(10);
+
     private readonly List<RowJob> _jobs = new(8);
     private readonly int _minimumRows;
+    private readonly TimeSpan _idleTimeout;
+
+    // Guarded by _jobs.
+    private int _workers;
     private bool _stopping;
 
     /// <param name="threads">Threads in all, counting the caller; 1 runs everything on the caller.</param>
     /// <param name="minimumRows">Fewest rows per chunk; tests lower it so small models are split too.</param>
-    public RowWorkers(int threads, int minimumRows = DefaultMinimumRows)
+    /// <param name="idleTimeout">How long a worker waits for work before it ends; null means <see cref="DefaultIdleTimeout"/>.</param>
+    public RowWorkers(int threads, int minimumRows = DefaultMinimumRows, TimeSpan? idleTimeout = null)
     {
         ArgumentOutOfRangeException.ThrowIfLessThan(threads, 1);
         ArgumentOutOfRangeException.ThrowIfLessThan(minimumRows, 1);
         Threads = threads;
         _minimumRows = minimumRows;
-        for (int i = 1; i < threads; i++)
+        _idleTimeout = idleTimeout ?? DefaultIdleTimeout;
+    }
+
+    /// <summary>Worker threads running now, not counting callers; for tests.</summary>
+    internal int LiveWorkers
+    {
+        get
         {
-            new Thread(Work) { IsBackground = true, Name = "Minmini worker" }.Start();
+            lock (_jobs)
+            {
+                return _workers;
+            }
         }
     }
 
@@ -59,6 +81,16 @@ internal sealed class RowWorkers : IDisposable
             {
                 _jobs.Add(job);
                 Monitor.PulseAll(_jobs);
+
+                // Workers that ended while idle are started again. Allocates only then, never in steady use.
+                while (!_stopping && _workers < Threads - 1)
+                {
+                    // UnsafeStart: a worker serves every caller, so it must not carry the AsyncLocal values of the one
+                    // that happened to start it (P3-R1 m2). Counted once started, so a failed start leaves the count
+                    // true.
+                    new Thread(Work) { IsBackground = true, Name = "Minmini worker" }.UnsafeStart();
+                    _workers++;
+                }
             }
         }
 
@@ -99,12 +131,12 @@ internal sealed class RowWorkers : IDisposable
             {
                 while ((job = Next()) is null)
                 {
-                    if (_stopping)
+                    // Ends when stopped, or when no work came for the idle timeout; Run starts it again if needed.
+                    if (_stopping || !Monitor.Wait(_jobs, _idleTimeout) && Next() is null)
                     {
+                        _workers--;
                         return;
                     }
-
-                    Monitor.Wait(_jobs);
                 }
 
                 job.Helpers++;

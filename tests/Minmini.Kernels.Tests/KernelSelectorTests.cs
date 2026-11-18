@@ -29,6 +29,51 @@ public sealed class KernelSelectorTests
         Assert.Equal(Avx2.IsSupported, features.Avx2);
     }
 
+    // P3-R1 m3: on a CPU with every feature, swapped flags would still match. This switches one feature off with the
+    // runtime's own knob in a child run of this test executable, and checks that only the matching flag changes.
+    [Fact]
+    public void Each_flag_follows_its_own_runtime_switch()
+    {
+        (string knob, string expect) = Dp.IsSupported ? ("DOTNET_EnableArm64Dp", "neon")
+            : Avx2.IsSupported ? ("DOTNET_EnableAVX2", "none")
+            : (null!, null!);
+        if (knob is null)
+        {
+            Assert.Skip("Needs a CPU with the dot-product extension or AVX2 to switch one off.");
+            return;
+        }
+
+        // The test project's own executable (an Exe project has one beside its assembly), whatever hosts this run.
+        string executable = Path.ChangeExtension(typeof(KernelSelectorTests).Assembly.Location, OperatingSystem.IsWindows() ? ".exe" : null);
+        var start = new System.Diagnostics.ProcessStartInfo(executable)
+        {
+            RedirectStandardOutput = true,
+            RedirectStandardError = true,
+            Environment = { [knob] = "0", ["MINMINI_EXPECTED_FEATURES"] = expect },
+        };
+        start.ArgumentList.Add("-method");
+        start.ArgumentList.Add("*" + nameof(Child_reports_the_expected_features));
+        using var child = System.Diagnostics.Process.Start(start)!;
+        string log = child.StandardOutput.ReadToEnd() + child.StandardError.ReadToEnd();
+        child.WaitForExit();
+        Assert.True(child.ExitCode == 0, log);
+        Assert.Contains("Total: 1, Errors: 0, Failed: 0, Skipped: 0", log, StringComparison.Ordinal);
+    }
+
+    // Runs only as the child above; elsewhere it has nothing to check.
+    [Fact]
+    public void Child_reports_the_expected_features()
+    {
+        string? expected = Environment.GetEnvironmentVariable("MINMINI_EXPECTED_FEATURES");
+        if (expected is null)
+        {
+            Assert.Skip("Runs only as the child of " + nameof(Each_flag_follows_its_own_runtime_switch) + ".");
+            return;
+        }
+
+        Assert.Equal(expected, CpuFeatures.Detect().ToString());
+    }
+
     [Fact]
     public void Scalar_is_the_last_candidate_and_supports_every_cpu()
     {

@@ -140,8 +140,7 @@ public sealed class TernaryModel : IDisposable, IAsyncDisposable
 
         ValidateThreads(options);
 
-        // WaitAsync lets the caller go on cancellation even if the open itself is stuck in the operating system.
-        return OnDedicatedThread(() => Load(path, options, manifest, kernel ?? KernelSelector.Select(), cancellationToken), cancellationToken).WaitAsync(cancellationToken);
+        return HandOverAsync(OnDedicatedThread(() => Load(path, options, manifest, kernel ?? KernelSelector.Select(), cancellationToken), cancellationToken), cancellationToken);
     }
 
     private static TernaryModel Load(string path, ModelOptions options, ModelManifest manifest, ITernaryKernel kernel, CancellationToken cancellationToken)
@@ -381,6 +380,37 @@ public sealed class TernaryModel : IDisposable, IAsyncDisposable
         $"the file is a valid model file, but {what} matches no model Minmini supports. Use the published BitNet b1.58 GGUF file.");
 
     // CPU-bound work gets its own thread, so a long load or generation never holds a thread-pool thread.
+    // WaitAsync lets the caller go on cancellation even if the open itself is stuck in the operating system. A load
+    // that still finishes after the caller has gone builds a model nobody owns; it is disposed here, so its weights
+    // and worker threads are not kept for the life of the process (P3-R2 M1).
+    internal static async Task<TernaryModel> HandOverAsync(Task<TernaryModel> loading, CancellationToken cancellationToken)
+    {
+        try
+        {
+            return await loading.WaitAsync(cancellationToken).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException)
+        {
+            _ = loading.ContinueWith(
+                static task =>
+                {
+                    if (task.IsCompletedSuccessfully)
+                    {
+                        task.Result.Dispose();
+                    }
+                    else
+                    {
+                        // Observed, so a failure nobody waits for is not an unobserved task exception.
+                        _ = task.Exception;
+                    }
+                },
+                CancellationToken.None,
+                TaskContinuationOptions.ExecuteSynchronously,
+                TaskScheduler.Default);
+            throw;
+        }
+    }
+
     private static Task<T> OnDedicatedThread<T>(Func<T> work, CancellationToken cancellationToken) =>
         Task.Factory.StartNew(work, cancellationToken, TaskCreationOptions.LongRunning, TaskScheduler.Default);
 

@@ -253,6 +253,21 @@ public sealed class TernaryModelTests : IDisposable
         Assert.Equal(model.Tokenizer.Encode("Hello there, again").Count - bare, longer - formatted);
     }
 
+    // P3-R2 M1: a load that finishes after its caller cancelled is disposed, so nothing keeps its weights or threads.
+    [Fact]
+    public async Task A_model_whose_load_finishes_after_the_caller_cancelled_is_disposed()
+    {
+        var loading = new TaskCompletionSource<TernaryModel>();
+        using var cancel = new CancellationTokenSource();
+        Task<TernaryModel> handOver = TernaryModel.HandOverAsync(loading.Task, cancel.Token);
+        await cancel.CancelAsync();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => handOver);
+
+        TernaryModel orphan = await Load(cancellationToken: TestContext.Current.CancellationToken);
+        loading.SetResult(orphan);
+        await Assert.ThrowsAsync<ObjectDisposedException>(() => Collect(orphan.GenerateAsync(s_hello, Greedy(1), TestContext.Current.CancellationToken)));
+    }
+
     private sealed class RecordingSampler(ISampler inner, List<int[]> histories) : ISampler
     {
         public int Sample(ReadOnlySpan<float> logits, ReadOnlySpan<int> history)

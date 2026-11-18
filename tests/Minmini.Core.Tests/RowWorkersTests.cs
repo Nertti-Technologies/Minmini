@@ -128,6 +128,53 @@ public sealed class RowWorkersTests
         Assert.Equal([Environment.CurrentManagedThreadId], job.Threads.Keys);
     }
 
+    // P3-R2 L1, L2: no threads until a product needs them; idle workers end; a disposed set ends its workers.
+    [Fact]
+    public void Workers_start_when_first_needed()
+    {
+        using var workers = new RowWorkers(4, 1);
+        Assert.Equal(0, workers.LiveWorkers);
+        workers.Run(new CountingJob(100), 100);
+        Assert.Equal(3, workers.LiveWorkers);
+    }
+
+    [Fact]
+    public void Idle_workers_end_and_start_again_when_work_returns()
+    {
+        using var workers = new RowWorkers(4, 1, idleTimeout: TimeSpan.FromMilliseconds(100));
+        workers.Run(new CountingJob(100), 100);
+        Assert.True(Eventually(() => workers.LiveWorkers == 0), $"{workers.LiveWorkers} workers still alive");
+
+        var job = new ThreadRecordingJob();
+        workers.Run(job, 64);
+        Assert.True(job.Threads.Count > 1, $"ran on {job.Threads.Count} thread(s)");
+    }
+
+    [Fact]
+    public void Disposing_ends_the_workers()
+    {
+        var workers = new RowWorkers(4, 1);
+        workers.Run(new CountingJob(100), 100);
+        workers.Dispose();
+        Assert.True(Eventually(() => workers.LiveWorkers == 0), $"{workers.LiveWorkers} workers still alive");
+    }
+
+    private static bool Eventually(Func<bool> condition)
+    {
+        var deadline = System.Diagnostics.Stopwatch.StartNew();
+        while (!condition())
+        {
+            if (deadline.Elapsed > TimeSpan.FromSeconds(10))
+            {
+                return false;
+            }
+
+            Thread.Sleep(20);
+        }
+
+        return true;
+    }
+
     [Fact]
     public void Disposed_workers_still_finish_on_the_caller()
     {

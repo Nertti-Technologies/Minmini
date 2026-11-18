@@ -191,6 +191,27 @@ public sealed class SamplerTests
         Assert.Equal(fresh, once);
     }
 
+    // P3-R1 m3: the test above compares the new code with itself. These draws come from the sampler as it was before
+    // P3-T07 reused its buffers (commit 1553c68^, captured 19 Nov 2026 with the same steps), so a reuse bug that
+    // changes the draws fails here.
+    public static TheoryData<int, int[]> DrawsBeforeReuse() => new()
+    {
+        { 0, [0, 29, 28, 27, 26, 25, 24, 23, 22, 21, 20, 19] },
+        { 1, [299, 267, 59, 296, 146, 293, 263, 234, 292, 232, 111, 110] },
+        { 2, [239, 181, 60, 266, 236, 262, 203, 266, 140, 107, 172, 201] },
+        { 3, [0, 298, 58, 27, 26, 55, 24, 292, 52, 290, 289, 288] },
+    };
+
+    [Theory]
+    [MemberData(nameof(DrawsBeforeReuse))]
+    public void A_reused_sampler_draws_as_the_sampler_did_before_reuse(int path, int[] expected)
+    {
+        SamplingOptions options = EveryPath().ElementAt(path).Data;
+        float[][] steps = [.. Enumerable.Range(0, 12).Select(s => Enumerable.Range(0, 300).Select(i => MathF.Cos((i + s) * 0.21f) * 3f).ToArray())];
+        var sampler = new Sampler(options);
+        Assert.Equal(expected, steps.Select(l => sampler.Sample(l, [2, 4])));
+    }
+
     [Fact]
     public void Logits_are_not_modified()
     {
