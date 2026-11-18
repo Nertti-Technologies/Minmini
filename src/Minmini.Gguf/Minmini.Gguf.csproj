@@ -1,4 +1,6 @@
 <Project Sdk="Microsoft.NET.Sdk">
   <!-- Parses and validates model files and maps tensors read-only. Contract: IModelFile. Depends on nothing (ADR-002). -->
-
+  <ItemGroup>
+    <InternalsVisibleTo Include="Minmini.Gguf.Tests" />
+  </ItemGroup>
 </Project>

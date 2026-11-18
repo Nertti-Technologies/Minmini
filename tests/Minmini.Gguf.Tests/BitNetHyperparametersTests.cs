@@ -1,0 +1,84 @@
+using Minmini.Testing;
+using Xunit;
+
+namespace Minmini.Gguf.Tests;
+
+public sealed class BitNetHyperparametersTests
+{
+    private const string P = "bitnet-b1.58.";
+
+    private static BitNetHyperparameters From(GgufBuilder builder) =>
+        BitNetHyperparameters.FromMetadata(GgufHeaderReader.Read(new MemoryStream(builder.Build())).Metadata);
+
+    private static ModelFileException Rejects(GgufBuilder builder, string code)
+    {
+        ModelFileException ex = Assert.Throws<ModelFileException>(() => From(builder));
+        Assert.Equal(code, ex.Code);
+        return ex;
+    }
+
+    [Fact]
+    public void Reads_the_official_model() =>
+        Assert.Equal(
+            new BitNetHyperparameters(128_256, 4_096, 2_560, 30, 6_912, 20, 5, 128, 500_000f, 1e-5f),
+            From(GgufBuilder.BitNet()));
+
+    // V15
+    [Fact]
+    public void Other_architecture_is_rejected_without_quoting_it()
+    {
+        const string Value = "do-not-echo-this-value";
+        ModelFileException ex = Rejects(
+            GgufBuilder.BitNet().Without("general.architecture").AddString("general.architecture", Value),
+            ModelFileErrorCodes.UnsupportedArchitecture);
+        Assert.DoesNotContain(Value, ex.ToString(), StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void Missing_architecture() =>
+        Rejects(GgufBuilder.BitNet().Without("general.architecture"), ModelFileErrorCodes.Metadata);
+
+    [Theory]
+    [InlineData("vocab_size")]
+    [InlineData("context_length")]
+    [InlineData("embedding_length")]
+    [InlineData("block_count")]
+    [InlineData("feed_forward_length")]
+    [InlineData("attention.head_count")]
+    [InlineData("attention.head_count_kv")]
+    [InlineData("rope.dimension_count")]
+    [InlineData("rope.freq_base")]
+    [InlineData("attention.layer_norm_rms_epsilon")]
+    public void Missing_required_key(string name)
+    {
+        ModelFileException ex = Rejects(GgufBuilder.BitNet().Without(P + name), ModelFileErrorCodes.Metadata);
+        Assert.Contains(P + name, ex.Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void Count_of_the_wrong_type() =>
+        Rejects(GgufBuilder.BitNet().Without(P + "vocab_size").AddUInt64(P + "vocab_size", 128_256), ModelFileErrorCodes.Metadata);
+
+    [Theory]
+    [InlineData("vocab_size", 0u)]
+    [InlineData("vocab_size", (1u << 20) + 1)]
+    [InlineData("block_count", 0u)]
+    [InlineData("embedding_length", (1u << 16) + 1)]
+    [InlineData("attention.head_count", 7u)]
+    [InlineData("attention.head_count_kv", 3u)]
+    [InlineData("attention.head_count_kv", 40u)]
+    [InlineData("rope.dimension_count", 129u)]
+    [InlineData("rope.dimension_count", 127u)]
+    public void Count_out_of_range(string name, uint value) =>
+        Rejects(GgufBuilder.BitNet().Without(P + name).AddUInt32(P + name, value), ModelFileErrorCodes.Metadata);
+
+    [Theory]
+    [InlineData("rope.freq_base", float.NaN)]
+    [InlineData("rope.freq_base", 1f)]
+    [InlineData("rope.freq_base", float.PositiveInfinity)]
+    [InlineData("attention.layer_norm_rms_epsilon", 0f)]
+    [InlineData("attention.layer_norm_rms_epsilon", 1f)]
+    [InlineData("attention.layer_norm_rms_epsilon", float.NaN)]
+    public void Float_out_of_range(string name, float value) =>
+        Rejects(GgufBuilder.BitNet().Without(P + name).AddFloat32(P + name, value), ModelFileErrorCodes.Metadata);
+}
