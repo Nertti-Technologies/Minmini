@@ -5,7 +5,7 @@ namespace Minmini.Gguf;
 /// The codes come from the reference converter, not from the general GGUF type table: 36 is its ternary format,
 /// and the general table now uses some of its other codes for different formats, so no other code is accepted.
 /// </remarks>
-public enum TensorType
+internal enum TensorType
 {
     /// <summary>32-bit floats.</summary>
     F32 = 0,
@@ -28,7 +28,7 @@ public enum TensorType
 /// Only instances from <see cref="IModelFile.Tensors"/> describe a validated file. The constructor checks nothing;
 /// <see cref="IModelFile.CopyTensor"/> refuses any tensor that is not equal to one of the file's own.
 /// </remarks>
-public sealed record TensorInfo(string Name, TensorType Type, IReadOnlyList<long> Shape, long ElementCount, long FileOffset, long ByteLength)
+internal sealed record TensorInfo(string Name, TensorType Type, IReadOnlyList<long> Shape, long ElementCount, long FileOffset, long ByteLength)
 {
     /// <summary>Bytes a tensor of this type and element count occupies.</summary>
     public static long ByteLengthOf(TensorType type, long elementCount) => type switch

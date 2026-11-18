@@ -1,7 +1,7 @@
 namespace Minmini.Gguf;
 
 /// <summary>Kinds of vocabulary entry, as the file's <c>tokenizer.ggml.token_type</c> array stores them.</summary>
-public enum TokenType
+internal enum TokenType
 {
     /// <summary>Not defined.</summary>
     Undefined = 0,
@@ -42,7 +42,7 @@ public enum TokenType
 /// The constructor checks nothing. A tokenizer built from an instance checks everything it relies on, so a
 /// hand-built instance is refused with an MN2xxx code rather than trusted.
 /// </remarks>
-public sealed record TokenizerMetadata(
+internal sealed record TokenizerMetadata(
     string Model,
     string? PreTokenizer,
     IReadOnlyList<string> Tokens,

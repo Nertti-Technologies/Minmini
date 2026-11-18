@@ -193,7 +193,8 @@ public sealed class HandBuiltMetadataTests
     private static readonly string[] s_bytes = [.. Enumerable.Range(0, 256).Select(b => ByteLevel.ToChar((byte)b).ToString())];
     private static readonly TokenType[] s_normal = [.. s_bytes.Select(_ => TokenType.Normal)];
 
-    public static TheoryData<TokenizerMetadata> Broken() =>
+    // TokenizerMetadata is internal (decision 41), so the theory takes an index into this list.
+    private static readonly TokenizerMetadata[] s_broken =
     [
         new TokenizerMetadata("gpt2", null, s_bytes, s_normal[..255], [], 0, 1, true, null),
         new TokenizerMetadata("gpt2", null, [null!, .. s_bytes[1..]], s_normal, [], 0, 1, true, null),
@@ -205,10 +206,12 @@ public sealed class HandBuiltMetadataTests
         new TokenizerMetadata("gpt2", null, [], [], [], 0, 0, true, null),
     ];
 
+    public static TheoryData<int> Broken() => [.. Enumerable.Range(0, s_broken.Length)];
+
     [Theory]
     [MemberData(nameof(Broken))]
-    public void Is_refused_with_mn2003(TokenizerMetadata metadata) =>
-        Assert.Equal(TokenizerErrorCodes.Vocabulary, Assert.Throws<TokenizerException>(() => BpeTokenizer.Create(metadata, PreTokenizer.Llama3)).Code);
+    public void Is_refused_with_mn2003(int index) =>
+        Assert.Equal(TokenizerErrorCodes.Vocabulary, Assert.Throws<TokenizerException>(() => BpeTokenizer.Create(s_broken[index], PreTokenizer.Llama3)).Code);
 }
 
 /// <summary>P2 security H1: encoding against a token budget stops early and can be cancelled.</summary>

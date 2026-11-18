@@ -4,7 +4,7 @@ namespace Minmini.Kernels;
 /// Converts float activations to int8 and back, following the reference arithmetic step by step so the integers
 /// fed to the kernel, and the floats that come out, match it exactly.
 /// </summary>
-public static class ActivationQuantizer
+internal static class ActivationQuantizer
 {
     // The reference clamps the absolute maximum to this, so an all-zero row does not divide by zero.
     private const double MinAbsMax = 1e-5;

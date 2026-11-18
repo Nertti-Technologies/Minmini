@@ -4,7 +4,14 @@
     <ProjectReference Include="..\Minmini.Gguf\Minmini.Gguf.csproj" />
   </ItemGroup>
   <ItemGroup>
+    <!-- Decision 41: the building blocks are internal, so the only public API of the Minmini package is what its
+         documentation describes. The Minmini assemblies that build on this one, and the tests, see them through
+         these entries; ProjectBoundaryTests still decide which project may reference which. -->
+    <InternalsVisibleTo Include="Minmini.Core" />
     <InternalsVisibleTo Include="Minmini.Tokenizer.Tests" />
+    <InternalsVisibleTo Include="Minmini.Core.Tests" />
+    <InternalsVisibleTo Include="Minmini.Extensions.AI.Tests" />
+    <InternalsVisibleTo Include="Minmini.Cli.Tests" />
   </ItemGroup>
 
 </Project>

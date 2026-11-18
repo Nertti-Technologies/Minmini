@@ -86,16 +86,16 @@ graph TD
     Tokenizer --> Gguf
 ```
 
-| Project | Responsibility | Main contract | State |
+| Project | Responsibility | Contract (internal ones are used only between Minmini's own assemblies) | State |
 | --- | --- | --- | --- |
-| `Minmini.Gguf` | Parses and validates model files; reads tensors with positioned reads | `IModelFile`, `MinminiException` | Implemented |
+| `Minmini.Gguf` | Parses and validates model files; reads tensors with positioned reads | `IModelFile` (internal), `MinminiException` | Implemented |
 | `Minmini.Tokenizer` | Byte-pair tokenizer and chat format, built from file metadata | `ITokenizer` | Implemented |
-| `Minmini.Kernels` | Ternary matrix products: scalar now; ARM64 NEON and x86 AVX2 in Phase 3 | `ITernaryKernel` | Scalar implemented |
+| `Minmini.Kernels` | Ternary matrix products: scalar now; ARM64 NEON and x86 AVX2 in Phase 3 | `ITernaryKernel` (internal) | Scalar implemented |
 | `Minmini.Core` | Forward pass, KV cache, sampler, generation loop, model download and cache | `TernaryModel` | Implemented |
 | `Minmini.Extensions.AI` | `IChatClient` adapter and dependency-injection registration | extension methods | Implemented |
 | `Minmini.Cli` | `run`, `verify` and `bench` commands | command line | Implemented |
 
-The core project's public types, and every exception and error-code type from any project, are in the namespace `Minmini`, so one `using Minmini;` covers loading, generation and error handling. The other projects' remaining types use their project name as the namespace. The tokenizer and sampler are not extension points in version 1: `ITokenizer` lets you use the built-in tokenizer, not supply another, and the sampler is internal. Both can be opened later without breaking callers.
+Everything a caller needs, from loading and generation (including `ChatTurn`) to every exception and error-code type, is in the namespace `Minmini`, so one `using Minmini;` covers it. The model's tokenizer, `ITokenizer`, is in `Minmini.Tokenizer`. The building blocks inside the projects (file reader, kernels, tokenizer implementation) are internal, so the public API is small and a test pins it. The tokenizer, sampler and kernels are not extension points in version 1: `ITokenizer` lets you use the built-in tokenizer, not supply another. Any of them can be opened later without breaking callers.
 
 Engineering rules that apply across the code base:
 

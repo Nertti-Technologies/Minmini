@@ -4,7 +4,7 @@ namespace Minmini.Kernels;
 /// Multiplies I2_S ternary weight rows by int8 activations, producing exact integer dot products. Every
 /// implementation (scalar, NEON, AVX2) must return the same integers for the same input, bit for bit.
 /// </summary>
-public interface ITernaryKernel
+internal interface ITernaryKernel
 {
     /// <summary>Short name for logs and benchmark reports, for example <c>scalar</c>.</summary>
     string Name { get; }

@@ -12,7 +12,7 @@ namespace Minmini.Gguf;
 /// weights k (bits 7-6), k + 32 (bits 5-4), k + 64 (bits 3-2) and k + 96 (bits 1-0); codes 0, 1, 2 mean -1, 0, +1.
 /// Code 3 is never written, so it is rejected as corrupt data. The other 28 bytes of the scale block are undefined.
 /// </remarks>
-public static class I2SWeights
+internal static class I2SWeights
 {
     /// <summary>Weights per packed block.</summary>
     public const int BlockElements = 128;

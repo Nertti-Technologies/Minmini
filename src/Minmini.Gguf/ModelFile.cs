@@ -3,7 +3,7 @@ using System.Runtime.InteropServices;
 namespace Minmini.Gguf;
 
 /// <summary>Opens BitNet b1.58 GGUF model files.</summary>
-public static class ModelFile
+internal static class ModelFile
 {
     /// <summary>
     /// Validates the file completely (header, metadata, tensor directory and layout) and keeps it open read-only for

@@ -1,29 +1,7 @@
 namespace Minmini.Tokenizer;
 
-/// <summary>Who wrote a chat message.</summary>
-public enum ChatTurnRole
-{
-    /// <summary>Instructions that frame the conversation.</summary>
-    System,
-
-    /// <summary>The person using the model.</summary>
-    User,
-
-    /// <summary>The model.</summary>
-    Assistant,
-}
-
-/// <summary>One message of a conversation.</summary>
-/// <param name="Role">Who wrote it.</param>
-/// <param name="Content">Its text, which is always encoded as plain text.</param>
-public sealed record ChatTurn(ChatTurnRole Role, string Content)
-{
-    /// <summary>Names the role and the length only, so logging a turn never logs what was said.</summary>
-    public override string ToString() => $"ChatTurn {{ Role = {Role}, Content = ({Content?.Length ?? 0} characters) }}";
-}
-
 /// <summary>Chat formats Minmini can build prompts in. A model's manifest entry names its format (decision 24).</summary>
-public enum ChatFormat
+internal enum ChatFormat
 {
     /// <summary>
     /// The official BitNet b1.58 2B4T format: begin-of-text, then <c>Role: content&lt;|eot_id|&gt;</c> per message
@@ -39,7 +17,7 @@ public enum ChatFormat
 /// The format comes from the model's manifest entry, never from the template text in the file, which for the official
 /// model differs from the official format (decision 24).
 /// </summary>
-public sealed class ChatTemplate
+internal sealed class ChatTemplate
 {
     private const string BeginOfText = "<|begin_of_text|>";
     private const string EndOfTurn = "<|eot_id|>";

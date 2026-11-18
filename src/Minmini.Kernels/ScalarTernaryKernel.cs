@@ -12,7 +12,7 @@ namespace Minmini.Kernels;
 /// int.MaxValue (2,147,483,647). The reference's x86 kernel uses 16-bit partial sums that can wrap at extreme
 /// activations; this kernel deliberately does not reproduce that.
 /// </remarks>
-public sealed class ScalarTernaryKernel : ITernaryKernel
+internal sealed class ScalarTernaryKernel : ITernaryKernel
 {
     /// <summary>Longest row whose dot product cannot overflow a 32-bit sum: int.MaxValue / 128.</summary>
     public const int MaxRowLength = int.MaxValue / 128;

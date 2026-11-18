@@ -3,7 +3,7 @@ using System.Security.Cryptography;
 namespace Minmini.Gguf;
 
 /// <summary>Returns the buffer a tensor's bytes are read into: exactly <see cref="TensorInfo.ByteLength"/> long.</summary>
-public delegate Span<byte> TensorDestination(TensorInfo tensor);
+internal delegate Span<byte> TensorDestination(TensorInfo tensor);
 
 /// <summary>
 /// Reads a model file once, from start to end, through one handle, and hashes every byte as it is read: the header and
@@ -11,7 +11,7 @@ public delegate Span<byte> TensorDestination(TensorInfo tensor);
 /// hashed there. The SHA-256 returned by <see cref="ReadTensors"/> is therefore the hash of exactly the bytes used,
 /// even if the file is changed while it is read (decision 27). Not thread-safe.
 /// </summary>
-public sealed class ModelFileReader : IDisposable
+internal sealed class ModelFileReader : IDisposable
 {
     private readonly HashingReadStream _stream;
     private bool _read;

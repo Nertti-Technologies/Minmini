@@ -9,7 +9,7 @@ namespace Minmini.Tokenizer;
 /// entry becomes that token; otherwise its bytes are merged pair by pair, lowest merge rank first and leftmost first
 /// among equal ranks, as the official tokenizer does. Immutable after construction, so safe to share across threads.
 /// </summary>
-public sealed class BpeTokenizer : ITokenizer
+internal sealed class BpeTokenizer : ITokenizer
 {
     /// <summary>Pre-tokenizer names a file may carry in <c>tokenizer.ggml.pre</c>, and what they mean.</summary>
     private static readonly Dictionary<string, PreTokenizer> s_preTokenizerNames = new(StringComparer.Ordinal)

@@ -4,7 +4,7 @@ namespace Minmini.Gguf;
 /// A validated BitNet b1.58 model file, open read-only. Every tensor in <see cref="Tensors"/> lies inside the file
 /// as it was when validated. Safe to read from several threads at once.
 /// </summary>
-public interface IModelFile : IDisposable
+internal interface IModelFile : IDisposable
 {
     /// <summary>Model dimensions from the file's metadata.</summary>
     BitNetHyperparameters Hyperparameters { get; }

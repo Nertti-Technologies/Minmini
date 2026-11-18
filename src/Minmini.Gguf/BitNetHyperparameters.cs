@@ -18,7 +18,7 @@ namespace Minmini.Gguf;
 /// Only instances from <see cref="IModelFile.Hyperparameters"/> have been checked. The constructor checks nothing,
 /// so no Minmini API takes hyperparameters as input; they are a description of a loaded file.
 /// </remarks>
-public sealed record BitNetHyperparameters(
+internal sealed record BitNetHyperparameters(
     int VocabularySize,
     int ContextLength,
     int EmbeddingLength,
