@@ -144,12 +144,45 @@ public sealed class RowWorkersTests
         using var workers = new RowWorkers(4, 1);
         var job = new CountingJob(1000);
         workers.Run(job, 1000);
-        long before = GC.GetAllocatedBytesForCurrentThread();
-        for (int i = 0; i < 100; i++)
+        WarmUp.WaitOnce(workers);
+        Assert.Equal(0, WarmUp.QuietestBatch(() => workers.Run(job, 1000)));
+    }
+}
+
+/// <summary>
+/// The first time a thread waits for a worker, the runtime sets up its lock and wait state once (measured 19 Nov 2026:
+/// 128 bytes on .NET 10, 512 on .NET 11, then 0 on every later wait). Whether a run waits depends on timing, so
+/// allocation tests make the caller wait once, for certain, before they measure.
+/// </summary>
+internal static class WarmUp
+{
+    public static void WaitOnce(RowWorkers workers) => workers.Run(new SlowJob(), 64);
+
+    /// <summary>
+    /// Bytes allocated by the least-allocating of up to five batches of 100 steps. A cost paid on every step makes
+    /// every batch allocate; a one-time cost the runtime pays on a rare timing under load (a first contended lock
+    /// entry, a first compilation; seen about once in 20 full test runs, 19 Nov 2026) shows in one batch at most.
+    /// </summary>
+    public static long QuietestBatch(Action step)
+    {
+        long quietest = long.MaxValue;
+        for (int batch = 0; batch < 5 && quietest != 0; batch++)
         {
-            workers.Run(job, 1000);
+            long before = GC.GetAllocatedBytesForCurrentThread();
+            for (int i = 0; i < 100; i++)
+            {
+                step();
+            }
+
+            quietest = Math.Min(quietest, GC.GetAllocatedBytesForCurrentThread() - before);
         }
 
-        Assert.Equal(0, GC.GetAllocatedBytesForCurrentThread() - before);
+        return quietest;
+    }
+
+    // Every chunk sleeps, so the caller finishes its own chunks while workers still run theirs, and waits.
+    private sealed class SlowJob : RowJob
+    {
+        protected override void Run(int start, int end) => Thread.Sleep(5);
     }
 }

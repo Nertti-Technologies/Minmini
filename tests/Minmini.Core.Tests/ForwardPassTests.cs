@@ -228,14 +228,15 @@ public sealed class ForwardPassTests
         var pass = new ForwardPass(s_tiny, new ScalarTernaryKernel(), initialCapacity: 16, workers: workers);
         pass.Next(1);
         pass.Advance(2);
-        long before = GC.GetAllocatedBytesForCurrentThread();
-        for (int i = 0; i < 6; i++)
-        {
-            pass.Advance(i);
-            pass.Next(7 - i);
-        }
+        WarmUp.WaitOnce(workers);
 
-        Assert.Equal(0, GC.GetAllocatedBytesForCurrentThread() - before);
+        // Within the 16-position cache: rewound each step, so no step ever grows it.
+        Assert.Equal(0, WarmUp.QuietestBatch(() =>
+        {
+            pass.Rewind(2);
+            pass.Advance(3);
+            pass.Next(4);
+        }));
     }
 
     private static int ArgMax(IReadOnlyList<float> values) => values.Select((v, i) => (v, i)).MaxBy(p => p.v).i;

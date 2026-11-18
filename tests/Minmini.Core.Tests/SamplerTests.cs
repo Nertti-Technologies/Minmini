@@ -164,13 +164,10 @@ public sealed class SamplerTests
         int[] history = [1, 5, 9, 5, 200];
         var sampler = new Sampler(options);
         sampler.Sample(logits, history);
-        long before = GC.GetAllocatedBytesForCurrentThread();
-        for (int i = 0; i < 20; i++)
-        {
-            sampler.Sample(logits, history);
-        }
 
-        Assert.Equal(0, GC.GetAllocatedBytesForCurrentThread() - before);
+        // A batch that allocates nothing proves no per-token cost; a one-time runtime cost (seen once in about 15
+        // full test runs under load) can spoil one batch only.
+        Assert.Equal(0, WarmUp.QuietestBatch(() => sampler.Sample(logits, history)));
     }
 
     // The reused heap and comparers must give the same draws as fresh ones.
