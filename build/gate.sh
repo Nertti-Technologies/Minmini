@@ -5,9 +5,10 @@
 #   build/gate.sh
 #
 # 1. no private path, secret or model file is tracked, in the index or in any commit not yet pushed
-# 2. THIRD-PARTY-NOTICES.txt matches what the shipped projects contain, and every licence is allowed
-# 3. clean (non-incremental) build of both frameworks with warnings as errors
-# 4. all tests on both frameworks
+# 2. no competitor name in a tracked file
+# 3. THIRD-PARTY-NOTICES.txt matches what the shipped projects contain, and every licence is allowed
+# 4. clean (non-incremental) build of both frameworks with warnings as errors
+# 5. all tests on both frameworks
 
 set -euo pipefail
 cd "$(dirname "$0")/.."
@@ -22,6 +23,9 @@ unpushed=$(git rev-list HEAD --not --remotes)
 if [ -n "$unpushed" ]; then
     build/check-tracked-files.sh $unpushed
 fi
+
+step "Competitor names"
+build/check-names.sh
 
 step "Third-party notices"
 dotnet run build/notices.cs -- --check

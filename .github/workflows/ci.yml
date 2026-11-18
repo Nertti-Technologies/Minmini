@@ -33,6 +33,11 @@ jobs:
       - name: Check every commit in the history
         run: build/check-tracked-files.sh $(git rev-list HEAD)
 
+      - name: No competitor names
+        run: |
+          build/test-check-names.sh
+          build/check-names.sh
+
       - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
         with:
           global-json-file: global.json
