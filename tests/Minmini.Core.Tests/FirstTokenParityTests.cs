@@ -30,7 +30,11 @@ public sealed class FirstTokenParityTests
     /// <summary>Runs every prompt and returns a report line per prompt, and the prompts whose first token differs.</summary>
     internal static (string Report, IReadOnlyList<string> Mismatches) Compare(GoldenFixtures fixtures)
     {
-        Assert.Equal(fixtures.ExpectedModelSha256, Sha256(fixtures.ModelPath));
+        string actualSha256 = Sha256(fixtures.ModelPath);
+        if (!string.Equals(actualSha256, fixtures.ExpectedModelSha256, StringComparison.OrdinalIgnoreCase))
+        {
+            throw new InvalidDataException($"The model's SHA-256 is {actualSha256}; the capture was made with {fixtures.ExpectedModelSha256}.");
+        }
         BitNetWeights weights;
         using (IModelFile model = ModelFile.Open(fixtures.ModelPath))
         {

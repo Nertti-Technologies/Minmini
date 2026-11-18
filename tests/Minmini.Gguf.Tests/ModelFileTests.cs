@@ -15,7 +15,7 @@ public sealed class ModelFileTests
     private static string TempPath() => Path.Combine(Path.GetTempPath(), $"minmini-{Guid.NewGuid():N}.gguf");
 
     [Fact]
-    public void Opens_a_valid_model_and_reads_tensor_bytes_from_the_mapping()
+    public void Opens_a_valid_model_and_reads_tensor_bytes()
     {
         byte[] bytes = GgufBuilder.TinyBitNet(blocks: 2).Build();
         string path = TempPath();
@@ -101,6 +101,37 @@ public sealed class ModelFileTests
     [Fact]
     public void Misaligned_offset() =>
         Rejects(GgufBuilder.TinyBitNet().WithTensor("token_embd.weight", t => t with { OffsetOverride = 4 }), ModelFileErrorCodes.TensorLayout);
+
+    [Theory]
+    [InlineData("output\u202Enorm")]
+    [InlineData("output\u200Bnorm")]
+    [InlineData("output norm")]
+    [InlineData("outputé")]
+    public void Tensor_name_outside_printable_ascii(string name) =>
+        Rejects(GgufBuilder.TinyBitNet().WithTensor("output_norm.weight", t => t with { Name = name }), ModelFileErrorCodes.TensorShape);
+
+    [Fact]
+    public void Tensor_larger_than_an_array_is_a_limit_error() =>
+        Rejects(GgufBuilder.TinyBitNet().WithTensor("output_norm.weight", t => t with { Shape = [1UL << 30] }), ModelFileErrorCodes.LimitExceeded);
+
+    [Fact]
+    public void Shape_cannot_be_changed_through_a_cast()
+    {
+        (_, IReadOnlyList<TensorInfo> tensors) = ModelFile.Validate(new MemoryStream(GgufBuilder.TinyBitNet().Build()));
+        Assert.False(tensors[0].Shape is long[]);
+    }
+
+    // Code review m1: the data section starting past the end of the file used to wrap the bounds check.
+    [Fact]
+    public void Data_section_starting_past_the_end_of_the_file()
+    {
+        GgufBuilder builder = GgufBuilder.TinyBitNet().Add("general.alignment", GgufBuilder.TypeUInt32, w => w.Write(65_536u));
+        builder.Alignment = 65_536;
+        byte[] bytes = builder.Build()[..10_000];
+        ModelFileException ex = Assert.Throws<ModelFileException>(() => ModelFile.Validate(new MemoryStream(bytes)));
+        Assert.Equal(ModelFileErrorCodes.TensorLayout, ex.Code);
+        Assert.Contains("tensor data would start at byte 65536", ex.Message, StringComparison.Ordinal);
+    }
 
     [Fact]
     public void Tensor_past_end_of_file() =>

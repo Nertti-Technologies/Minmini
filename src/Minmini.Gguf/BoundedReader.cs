@@ -7,11 +7,14 @@ namespace Minmini.Gguf;
 /// Reads little-endian values from a seekable stream, and checks every length against the bytes left in the
 /// file before reading or allocating, so a corrupt or hostile count cannot cause a large allocation.
 /// </summary>
-internal sealed class BoundedReader(Stream stream)
+/// <param name="stream">The file.</param>
+/// <param name="limit">Optional absolute byte position reading may not pass, for a section with its own size budget.</param>
+internal sealed class BoundedReader(Stream stream, long limit = long.MaxValue)
 {
     private static readonly UTF8Encoding s_strictUtf8 = new(encoderShouldEmitUTF8Identifier: false, throwOnInvalidBytes: true);
 
-    private readonly long _length = stream.Length;
+    private readonly long _length = Math.Min(stream.Length, limit);
+    private readonly bool _limitedBySection = limit < stream.Length;
 
     public long Position { get; private set; } = stream.Position;
 
@@ -24,8 +27,10 @@ internal sealed class BoundedReader(Stream stream)
         {
             throw new ModelFileException(
                 ModelFileErrorCodes.LimitExceeded,
-                $"{what} at byte {Position} needs {bytes} bytes, but the file has only {Remaining} left. " +
-                "The file is truncated or corrupt; download it again.");
+                _limitedBySection
+                    ? $"{what} at byte {Position} needs {bytes} bytes, past this section's limit of {_length} bytes. The file is not a supported model."
+                    : $"{what} at byte {Position} needs {bytes} bytes, but the file has only {Remaining} left. " +
+                      "The file is truncated or corrupt; download it again.");
         }
     }
 

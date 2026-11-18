@@ -23,6 +23,22 @@ public sealed class BitNetHyperparametersTests
             new BitNetHyperparameters(128_256, 4_096, 2_560, 30, 6_912, 20, 5, 128, 500_000f, 1e-5f),
             From(GgufBuilder.BitNet()));
 
+    // Security review H1: one block's keys for the whole context must fit in one array.
+    [Fact]
+    public void Context_times_key_value_width_beyond_an_array_is_rejected()
+    {
+        ModelFileException ex = Rejects(
+            GgufBuilder.BitNet()
+                .Without(P + "context_length").AddUInt32(P + "context_length", 1u << 20)
+                .Without(P + "attention.head_count_kv").AddUInt32(P + "attention.head_count_kv", 20),
+            ModelFileErrorCodes.Metadata);
+        Assert.Contains("context_length", ex.Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void Context_at_the_cap_with_the_official_widths_is_accepted() =>
+        Assert.Equal(1 << 20, From(GgufBuilder.BitNet().Without(P + "context_length").AddUInt32(P + "context_length", 1u << 20)).ContextLength);
+
     // V15
     [Fact]
     public void Other_architecture_is_rejected_without_quoting_it()

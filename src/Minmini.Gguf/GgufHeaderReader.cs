@@ -44,6 +44,11 @@ internal static class GgufHeaderReader
     // Estimate: the longest array in the official file is 280,147 merges; this is 3.7 times that.
     private const ulong MaxArrayElements = 1 << 20;
 
+    // Estimate: the header and metadata of the official file end at byte 8,331,695 (measured 18 Nov 2026); this is
+    // about 8 times that. Parsed metadata takes about 11 times its file size in memory (P1 code review, m9), so the
+    // budget also bounds that memory to under 1 GiB.
+    internal const long MaxHeaderBytes = 64L << 20;
+
     // Estimate: no known file aligns tensor data to more than 64 bytes.
     private const uint MaxAlignment = 1 << 16;
 
@@ -77,7 +82,7 @@ internal static class GgufHeaderReader
         }
 
         stream.Position = 0;
-        var reader = new BoundedReader(stream);
+        var reader = new BoundedReader(stream, MaxHeaderBytes);
 
         if (reader.Remaining < MinimumHeaderBytes)
         {
@@ -157,6 +162,8 @@ internal static class GgufHeaderReader
         // (a string is at least its 8-byte length).
         reader.Require(count * MinimumBytes(elementType), $"array '{key}'");
 
+        // Built once: a description per element would allocate a string for each of up to 1 Mi elements.
+        string element = $"string in '{key}'";
         return new GgufValue(GgufValueType.Array, elementType, elementType switch
         {
             GgufValueType.UInt8 => ReadArray(count, () => reader.ReadByte(key)),
@@ -167,7 +174,7 @@ internal static class GgufHeaderReader
             GgufValueType.Int32 => ReadArray(count, () => (int)reader.ReadUInt32(key)),
             GgufValueType.Float32 => ReadArray(count, () => BitConverter.UInt32BitsToSingle(reader.ReadUInt32(key))),
             GgufValueType.Bool => ReadArray(count, () => ReadBool(reader, key)),
-            GgufValueType.String => ReadArray(count, () => reader.ReadString(MaxStringBytes, $"string in '{key}'")),
+            GgufValueType.String => ReadArray(count, () => reader.ReadString(MaxStringBytes, element)),
             GgufValueType.UInt64 => ReadArray(count, () => reader.ReadUInt64(key)),
             GgufValueType.Int64 => ReadArray(count, () => (long)reader.ReadUInt64(key)),
             GgufValueType.Float64 => (object)ReadArray(count, () => BitConverter.UInt64BitsToDouble(reader.ReadUInt64(key))),

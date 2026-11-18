@@ -33,8 +33,10 @@ public sealed record BitNetHyperparameters(
     private const string Prefix = Architecture + ".";
 
     // Caps are estimates: each is at least 8 times the official 2B model's value (vocabulary 128,256, context
-    // 4,096, embedding 2,560, 30 blocks, feed-forward 6,912, 20 heads). They bound allocations made from these
-    // numbers; a real model above them needs a deliberate change here.
+    // 4,096, embedding 2,560, 30 blocks, feed-forward 6,912, 20 heads). They keep every size computed from these
+    // numbers within int and array limits; they do not bound memory on their own. Weight memory is bounded by the
+    // file's length, because every weight tensor must be in the file; the key/value cache grows with the tokens
+    // actually processed (ForwardPass). A real model above a cap needs a deliberate change here.
     private const uint MaxVocabularySize = 1 << 20;
     private const uint MaxContextLength = 1 << 20;
     private const uint MaxEmbeddingLength = 1 << 16;
@@ -70,6 +72,9 @@ public sealed record BitNetHyperparameters(
         Require(embedding % heads == 0, "attention.head_count", $"must divide embedding_length ({embedding})");
         Require(kvHeads <= heads && heads % kvHeads == 0, "attention.head_count_kv", $"must divide attention.head_count ({heads})");
         int headDimension = embedding / heads;
+
+        // One block's keys for the whole context are one array of half-precision values.
+        Require((long)context * headDimension * kvHeads <= Array.MaxLength, "context_length", $"times the key/value width ({headDimension * kvHeads}) must be at most {Array.MaxLength}");
         Require(ropeDimensions <= headDimension && ropeDimensions % 2 == 0, "rope.dimension_count", $"must be even and at most the head dimension ({headDimension})");
         Require(float.IsFinite(ropeBase) && ropeBase > 1f, "rope.freq_base", "must be a finite number above 1");
         Require(float.IsFinite(epsilon) && epsilon > 0f && epsilon < 1f, "attention.layer_norm_rms_epsilon", "must be between 0 and 1");

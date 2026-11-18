@@ -1,4 +1,3 @@
-using System.IO.MemoryMappedFiles;
 using System.Runtime.InteropServices;
 
 namespace Minmini.Gguf;
@@ -7,9 +6,14 @@ namespace Minmini.Gguf;
 public static class ModelFile
 {
     /// <summary>
-    /// Validates the file completely (header, metadata, tensor directory and layout), then maps it read-only.
-    /// Nothing is mapped unless every check passes. Throws <see cref="ModelFileException"/> on any problem.
+    /// Validates the file completely (header, metadata, tensor directory and layout) and keeps it open read-only for
+    /// <see cref="IModelFile.CopyTensor"/>. Throws <see cref="ModelFileException"/> on any problem.
     /// </summary>
+    /// <remarks>
+    /// Tensors are read with positioned reads rather than through a memory mapping (decision 23): if another process
+    /// shortens the file after validation, a read comes back short and becomes MN1009, where a mapped read would end
+    /// the process.
+    /// </remarks>
     public static IModelFile Open(string path)
     {
         ArgumentException.ThrowIfNullOrEmpty(path);
@@ -18,18 +22,13 @@ public static class ModelFile
         {
             stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read, bufferSize: 1 << 16, FileOptions.SequentialScan);
             (BitNetHyperparameters hyperparameters, IReadOnlyList<TensorInfo> tensors) = Validate(stream);
-
-            // The mapping takes ownership of the stream; length must match what was validated.
-            var mapping = MemoryMappedFile.CreateFromFile(stream, mapName: null, capacity: 0, MemoryMappedFileAccess.Read, HandleInheritability.None, leaveOpen: false);
+            var model = new ReadOnlyModelFile(stream, hyperparameters, tensors);
             stream = null;
-            return new MappedModelFile(mapping, hyperparameters, tensors);
+            return model;
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
-            throw new ModelFileException(
-                ModelFileErrorCodes.Io,
-                $"the model file could not be read: {ex.Message} Check that the file exists and is readable.",
-                ex);
+            throw ReadFailed(ex);
         }
         finally
         {
@@ -37,7 +36,7 @@ public static class ModelFile
         }
     }
 
-    /// <summary>Runs every check on a seekable stream without mapping anything.</summary>
+    /// <summary>Runs every check on a seekable stream.</summary>
     internal static (BitNetHyperparameters Hyperparameters, IReadOnlyList<TensorInfo> Tensors) Validate(Stream stream)
     {
         GgufHeader header = GgufHeaderReader.Read(stream);
@@ -47,35 +46,18 @@ public static class ModelFile
         return (hyperparameters, tensors);
     }
 
-    private sealed class MappedModelFile : IModelFile
+    private static ModelFileException ReadFailed(Exception ex) => new(
+        ModelFileErrorCodes.Io,
+        $"the model file could not be read: {ex.Message} Check that the file exists and is readable.",
+        ex);
+
+    private sealed class ReadOnlyModelFile(FileStream stream, BitNetHyperparameters hyperparameters, IReadOnlyList<TensorInfo> tensors) : IModelFile
     {
-        private readonly MemoryMappedFile _mapping;
-        private readonly MemoryMappedViewAccessor _view;
-        private readonly Dictionary<string, TensorInfo> _byName;
+        private readonly Dictionary<string, TensorInfo> _byName = tensors.ToDictionary(t => t.Name, StringComparer.Ordinal);
 
-        public MappedModelFile(MemoryMappedFile mapping, BitNetHyperparameters hyperparameters, IReadOnlyList<TensorInfo> tensors)
-        {
-            _mapping = mapping;
-            try
-            {
-                _view = mapping.CreateViewAccessor(0, 0, MemoryMappedFileAccess.Read);
-            }
-            catch
-            {
-                mapping.Dispose();
-                throw;
-            }
+        public BitNetHyperparameters Hyperparameters { get; } = hyperparameters;
 
-            Hyperparameters = hyperparameters;
-            Tensors = tensors;
-            _byName = tensors.ToDictionary(t => t.Name, StringComparer.Ordinal);
-        }
-
-        public BitNetHyperparameters Hyperparameters { get; }
-
-        public IReadOnlyList<TensorInfo> Tensors { get; }
-
-        public SafeBuffer Data => _view.SafeMemoryMappedViewHandle;
+        public IReadOnlyList<TensorInfo> Tensors { get; } = tensors;
 
         public TensorInfo GetTensor(string name) =>
             _byName.TryGetValue(name, out TensorInfo? tensor)
@@ -95,14 +77,76 @@ public static class ModelFile
                 throw new ArgumentException($"The destination is {destination.Length} bytes; the tensor is {tensor.ByteLength}.", nameof(destination));
             }
 
-            // The view starts at file offset 0, which is page-aligned, so buffer offsets equal file offsets.
-            Data.ReadSpan((ulong)tensor.FileOffset, destination);
+            long offset = tensor.FileOffset;
+            Span<byte> remaining = destination;
+            try
+            {
+                while (!remaining.IsEmpty)
+                {
+                    int read = RandomAccess.Read(stream.SafeFileHandle, remaining, offset);
+                    if (read == 0)
+                    {
+                        throw new ModelFileException(
+                            ModelFileErrorCodes.Io,
+                            $"tensor '{tensor.Name}' could not be read in full: the file became shorter after it was opened. Do not change a model file while it is in use.");
+                    }
+
+                    remaining = remaining[read..];
+                    offset += read;
+                }
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                throw ReadFailed(ex);
+            }
+
+            CheckFinite(tensor, destination);
         }
 
-        public void Dispose()
+        public void Dispose() => stream.Dispose();
+
+        // Float tensors scale every activation they touch, so one NaN or infinity turns every logit into NaN.
+        private static void CheckFinite(TensorInfo tensor, ReadOnlySpan<byte> bytes)
         {
-            _view.Dispose();
-            _mapping.Dispose();
+            bool finite = tensor.Type switch
+            {
+                TensorType.F32 => AllFinite(MemoryMarshal.Cast<byte, float>(bytes)),
+                TensorType.F16 => AllFinite(MemoryMarshal.Cast<byte, Half>(bytes)),
+                _ => true,
+            };
+
+            if (!finite)
+            {
+                throw new ModelFileException(
+                    ModelFileErrorCodes.TensorData,
+                    $"tensor '{tensor.Name}' holds a value that is not a finite number. The file is corrupt; download it again.");
+            }
+        }
+
+        private static bool AllFinite(ReadOnlySpan<float> values)
+        {
+            foreach (float value in values)
+            {
+                if (!float.IsFinite(value))
+                {
+                    return false;
+                }
+            }
+
+            return true;
+        }
+
+        private static bool AllFinite(ReadOnlySpan<Half> values)
+        {
+            foreach (Half value in values)
+            {
+                if (!Half.IsFinite(value))
+                {
+                    return false;
+                }
+            }
+
+            return true;
         }
     }
 }

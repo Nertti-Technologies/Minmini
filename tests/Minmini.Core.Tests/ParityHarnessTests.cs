@@ -85,7 +85,24 @@ public sealed class ParityHarnessTests : IDisposable
     {
         GoldenFixtures fixtures = Write(argmax => argmax);
         File.WriteAllBytes(fixtures.ModelPath, GgufBuilder.TinyBitNet(seed: 2).Build());
-        Assert.ThrowsAny<Exception>(() => FirstTokenParityTests.Compare(fixtures));
+        InvalidDataException ex = Assert.Throws<InvalidDataException>(() => FirstTokenParityTests.Compare(fixtures));
+        Assert.Contains("SHA-256", ex.Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void A_capture_with_no_prompts_is_refused()
+    {
+        Directory.CreateDirectory(Path.Combine(_root, "reference"));
+        File.WriteAllText(Path.Combine(_root, "reference", "manifest.json"), """{"model":{"sha256":"x"},"prompts":[]}""");
+        Assert.Throws<InvalidDataException>(() => new GoldenFixtures(_root));
+    }
+
+    [Fact]
+    public void A_prompt_with_no_greedy_tokens_is_refused()
+    {
+        GoldenFixtures fixtures = Write(argmax => argmax);
+        File.WriteAllText(Path.Combine(_root, "reference", "p01-short", "greedy.json"), """{"tokens":[]}""");
+        Assert.Throws<InvalidDataException>(() => fixtures.Load("p01-short"));
     }
 
     [Fact]

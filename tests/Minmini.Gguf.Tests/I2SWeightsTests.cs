@@ -61,11 +61,21 @@ public sealed class I2SWeightsTests
     [InlineData(-1f)]
     [InlineData(float.NaN)]
     [InlineData(float.PositiveInfinity)]
-    public void Scale_must_be_finite_and_positive(float scale)
+    [InlineData(65_505f)]
+    [InlineData(float.MaxValue)]
+    public void Scale_must_be_finite_positive_and_at_most_the_cap(float scale)
     {
         byte[] tensor = new byte[32 + 32];
         BinaryPrimitives.WriteSingleLittleEndian(tensor.AsSpan(32), scale);
         Assert.Equal(ModelFileErrorCodes.TensorData, Assert.Throws<ModelFileException>(() => I2SWeights.ReadScale(tensor, "t")).Code);
+    }
+
+    [Fact]
+    public void Scale_at_the_cap_is_accepted()
+    {
+        byte[] tensor = new byte[32 + 32];
+        BinaryPrimitives.WriteSingleLittleEndian(tensor.AsSpan(32), I2SWeights.MaxScale);
+        Assert.Equal(I2SWeights.MaxScale, I2SWeights.ReadScale(tensor, "t"));
     }
 
     [Fact]

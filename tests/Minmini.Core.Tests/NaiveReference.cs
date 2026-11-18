@@ -6,7 +6,10 @@ namespace Minmini.Core.Tests;
 /// <summary>
 /// A second, deliberately plain implementation of the forward pass in double precision, written from the model
 /// description rather than from ForwardPass: unpacked weights, a power per rotary pair, no half-precision rounding.
-/// It shares only the int8 activation quantization, whose rounding dominates any difference.
+/// It shares the int8 activation quantization (whose rounding dominates any difference), the I2_S unpacking and
+/// the loaded weights, so it checks the wiring of the forward pass, not those; the parity tests check them against
+/// the reference. It rotates whole heads, so it assumes the rotary dimension equals the head dimension, as in the
+/// official and tiny models.
 /// </summary>
 internal static class NaiveReference
 {

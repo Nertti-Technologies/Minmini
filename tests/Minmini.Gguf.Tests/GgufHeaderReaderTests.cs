@@ -109,6 +109,46 @@ public sealed class GgufHeaderReaderTests
     public void Metadata_count_above_cap() =>
         Rejects(new GgufBuilder { MetadataCountOverride = 1_025 }, ModelFileErrorCodes.LimitExceeded);
 
+    // Code review m8: each cap is accepted at its limit, not only rejected above it.
+    [Fact]
+    public void Tensor_count_at_cap() =>
+        Assert.Equal(4_096, Read(new GgufBuilder { TensorCount = 4_096 }.Build()).TensorCount);
+
+    [Fact]
+    public void Metadata_count_at_cap()
+    {
+        var builder = new GgufBuilder();
+        for (int i = 0; i < 1_024; i++)
+        {
+            builder.AddUInt32($"a.k{i}", (uint)i);
+        }
+
+        Assert.Equal(1_024, Read(builder.Build()).Metadata.Values.Count);
+    }
+
+    [Fact]
+    public void Key_at_cap() =>
+        Assert.True(Read(new GgufBuilder().AddUInt32(new string('a', 256), 1).Build()).Metadata.Contains(new string('a', 256)));
+
+    [Fact]
+    public void String_at_cap() =>
+        Assert.Equal(1 << 20, Read(new GgufBuilder().AddString("a.b", new string('x', 1 << 20)).Build()).Metadata.GetString("a.b").Length);
+
+    [Fact]
+    public void Array_at_cap() =>
+        Assert.True(Read(new GgufBuilder().Add("a.b", GgufBuilder.TypeArray, w => { w.Write(GgufBuilder.TypeUInt8); w.Write(1UL << 20); w.Write(new byte[1 << 20]); }).Build()).Metadata.Values["a.b"].Value is byte[] { Length: 1 << 20 });
+
+    // Security review L1: the header and metadata have a total size budget, as parsed metadata takes about 11 times
+    // its file size in memory.
+    [Fact]
+    public void Metadata_beyond_the_size_budget()
+    {
+        string oneMiB = new('x', 1 << 20);
+        GgufBuilder builder = new GgufBuilder().AddStringArray("a.b", [.. Enumerable.Repeat(oneMiB, 64)]);
+        ModelFileException ex = Rejects(builder, ModelFileErrorCodes.LimitExceeded);
+        Assert.Contains("section's limit", ex.Message, StringComparison.Ordinal);
+    }
+
     [Fact]
     public void Metadata_count_beyond_end_of_file() =>
         Rejects(new GgufBuilder { MetadataCountOverride = 2 }.AddUInt32("a.b", 1), ModelFileErrorCodes.LimitExceeded);

@@ -33,6 +33,11 @@ public sealed partial class GoldenFixtures
         ExpectedModelSha256 = manifestRoot.GetProperty("model").GetProperty("sha256").GetString()
             ?? throw new InvalidDataException("manifest.json has no model.sha256.");
         PromptIds = [.. manifestRoot.GetProperty("prompts").EnumerateArray().Select(p => p.GetString() ?? string.Empty)];
+        if (PromptIds.Count == 0)
+        {
+            // An empty capture would make every parity test pass vacuously.
+            throw new InvalidDataException("manifest.json lists no prompts.");
+        }
         foreach (string id in PromptIds)
         {
             // IDs become folder names; the capture script enforces the same rule.
@@ -68,6 +73,10 @@ public sealed partial class GoldenFixtures
         string folder = Path.Combine(_reference, id);
         int[] tokens = JsonSerializer.Deserialize<int[]>(File.ReadAllText(Path.Combine(folder, "tokens.json")))
             ?? throw new InvalidDataException($"{id}/tokens.json is empty.");
+        if (tokens.Length == 0)
+        {
+            throw new InvalidDataException($"{id}/tokens.json has no tokens.");
+        }
 
         string logitsPath = Path.Combine(folder, "logits.f32");
         float[]? logits = null;
@@ -88,6 +97,10 @@ public sealed partial class GoldenFixtures
 
         using JsonDocument greedy = JsonDocument.Parse(File.ReadAllText(Path.Combine(folder, "greedy.json")));
         int[] greedyTokens = [.. greedy.RootElement.GetProperty("tokens").EnumerateArray().Select(t => t.GetInt32())];
+        if (greedyTokens.Length == 0)
+        {
+            throw new InvalidDataException($"{id}/greedy.json has no tokens.");
+        }
         return new GoldenPrompt(id, tokens, logits, greedyTokens);
     }
 

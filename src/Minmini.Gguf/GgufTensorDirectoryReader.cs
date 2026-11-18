@@ -25,9 +25,11 @@ internal static class GgufTensorDirectoryReader
         for (int i = 0; i < header.TensorCount; i++)
         {
             string name = reader.ReadString(MaxNameBytes, $"tensor name {i}");
-            if (name.Length == 0 || name.Any(char.IsControl))
+            // Real names are printable ASCII. Allowing nothing else keeps names quoted in messages free of control,
+            // direction-changing and invisible characters that could disguise a log line.
+            if (name.Length == 0 || !name.All(c => c is >= '!' and <= '~'))
             {
-                throw Shape($"tensor {i} has an empty name or one with control characters. The file is corrupt.");
+                throw Shape($"tensor {i} has an empty name or one with characters other than printable ASCII. The file is corrupt.");
             }
 
             if (!names.Add(name))
@@ -80,13 +82,23 @@ internal static class GgufTensorDirectoryReader
             }
 
             // A count that fits in a long can still overflow once multiplied by the bytes per element.
+            long tensorBytes;
             try
             {
-                _ = TensorInfo.ByteLengthOf(type, elements);
+                tensorBytes = TensorInfo.ByteLengthOf(type, elements);
             }
             catch (OverflowException)
             {
                 throw Shape($"tensor '{name}' is larger than can be addressed. The file is corrupt.");
+            }
+
+            // Tensors are copied whole into arrays. The largest in the official file, the embedding, is 656,670,720
+            // bytes (128,256 x 2,560 x 2), about a third of the limit.
+            if (tensorBytes > Array.MaxLength)
+            {
+                throw new ModelFileException(
+                    ModelFileErrorCodes.LimitExceeded,
+                    $"tensor '{name}' is {tensorBytes} bytes; at most {Array.MaxLength} are supported. The file is not a supported model.");
             }
 
             ulong offset = reader.ReadUInt64($"offset of '{name}'");
@@ -95,6 +107,11 @@ internal static class GgufTensorDirectoryReader
 
         long dataStart = AlignUp(reader.Position, header.Alignment);
         long fileLength = stream.Length;
+        if (entries.Count > 0 && dataStart > fileLength)
+        {
+            throw Layout($"tensor data would start at byte {dataStart}, past the end of the file ({fileLength} bytes).");
+        }
+
         var tensors = new List<TensorInfo>(entries.Count);
         foreach ((string name, TensorType type, long[] shape, long elements, ulong offset) in entries)
         {
@@ -104,13 +121,14 @@ internal static class GgufTensorDirectoryReader
                 throw Layout($"tensor '{name}' starts at data offset {offset}, which is not a multiple of the alignment {header.Alignment}.");
             }
 
-            // Both terms are below the file length once checked, so the sums cannot overflow.
+            // dataStart is at most the file length (checked above), so neither difference is negative, and both
+            // terms are below the file length once checked, so the sums cannot overflow.
             if (offset > (ulong)(fileLength - dataStart) || byteLength > fileLength - dataStart - (long)offset)
             {
                 throw Layout($"tensor '{name}' ({byteLength} bytes at data offset {offset}) extends past the end of the file.");
             }
 
-            tensors.Add(new TensorInfo(name, type, shape, elements, dataStart + (long)offset, byteLength));
+            tensors.Add(new TensorInfo(name, type, Array.AsReadOnly(shape), elements, dataStart + (long)offset, byteLength));
         }
 
         CheckTiling(tensors, dataStart, fileLength, header.Alignment);

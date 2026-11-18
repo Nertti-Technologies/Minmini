@@ -228,7 +228,7 @@ public sealed class GgufBuilder
     /// A complete, valid BitNet b1.58 file with small dimensions and seeded random weights: vocabulary 8, embedding
     /// 128 (one I2_S block per row), four query heads sharing two key-value heads of width 32, feed-forward 256.
     /// </summary>
-    public static GgufBuilder TinyBitNet(int blocks = 2, int seed = 1)
+    public static GgufBuilder TinyBitNet(int blocks = 2, int seed = 1, uint contextLength = 16)
     {
         const int Vocabulary = 8, Embedding = 128, Heads = 4, KvHeads = 2, FeedForward = 256;
         const int KvWidth = Embedding / Heads * KvHeads;
@@ -236,7 +236,7 @@ public sealed class GgufBuilder
         GgufBuilder builder = new GgufBuilder()
             .AddString("general.architecture", "bitnet-b1.58")
             .AddUInt32("bitnet-b1.58.vocab_size", Vocabulary)
-            .AddUInt32("bitnet-b1.58.context_length", 16)
+            .AddUInt32("bitnet-b1.58.context_length", contextLength)
             .AddUInt32("bitnet-b1.58.embedding_length", Embedding)
             .AddUInt32("bitnet-b1.58.block_count", (uint)blocks)
             .AddUInt32("bitnet-b1.58.feed_forward_length", FeedForward)

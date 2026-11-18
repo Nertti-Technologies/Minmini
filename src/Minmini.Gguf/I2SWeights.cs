@@ -20,6 +20,13 @@ public static class I2SWeights
     /// <summary>Bytes per packed block.</summary>
     public const int BlockBytes = 32;
 
+    /// <summary>
+    /// Largest accepted weight scale. Estimate: the scale is the tensor's mean absolute weight before ternarisation,
+    /// 1.794 for the official file's blk.0.attn_k; this cap, the largest half-precision value, keeps rescaled outputs
+    /// far from float overflow.
+    /// </summary>
+    public const float MaxScale = 65_504f;
+
     /// <summary>Reads the tensor's scale; throws MN1010 unless it is finite and positive.</summary>
     /// <param name="tensorBytes">All of the tensor's bytes, as <see cref="TensorInfo.ByteLength"/> long.</param>
     /// <param name="name">Tensor name, for the error message.</param>
@@ -32,11 +39,11 @@ public static class I2SWeights
         }
 
         float scale = BinaryPrimitives.ReadSingleLittleEndian(tensorBytes[(int)packedBytes..]);
-        if (!float.IsFinite(scale) || scale <= 0f)
+        if (!float.IsFinite(scale) || scale <= 0f || scale > MaxScale)
         {
             throw new ModelFileException(
                 ModelFileErrorCodes.TensorData,
-                $"tensor '{name}' has scale {scale}; it must be a finite positive number. The file is corrupt; download it again.");
+                $"tensor '{name}' has scale {scale}; it must be a positive number no larger than {MaxScale}. The file is corrupt; download it again.");
         }
 
         return scale;

@@ -46,22 +46,100 @@ public sealed class ForwardPassTests
     public void Earlier_tokens_change_later_logits() =>
         Assert.NotEqual(Run(s_tiny, 1, 4)[1], Run(s_tiny, 2, 4)[1]);
 
+    /// <summary>
+    /// Compares with the independent double-precision implementation over 20 seeded models of 16 tokens each.
+    /// Per-value tolerances do not work here: int8 requantization flips cascade, and the correct code's worst single
+    /// position differs by 0.46 of the logit range. Aggregates separate correct code from wiring errors (measured
+    /// 18 Nov 2026, P1 code review m6): correct code has mean cosine 0.9967 and a different top token at 13 of 320
+    /// positions (4.1%); the closest planted error, a missing attention scale, has 0.9788 and 37 (11.6%); a wrong
+    /// head grouping, rotary pairing or position, a missing sub-norm and an unsquared ReLU all have 0.85 or less and
+    /// 126 or more.
+    /// </summary>
     [Fact]
     public void Matches_an_independent_double_precision_reference()
     {
-        int[] tokens = [1, 5, 2, 7, 0, 3];
-        float[][] actual = Run(s_tiny, tokens);
-        double[][] expected = NaiveReference.Run(s_tiny, tokens);
-        for (int t = 0; t < tokens.Length; t++)
+        double cosineSum = 0;
+        int positions = 0, differentTop = 0;
+        for (int seed = 1; seed <= 20; seed++)
         {
-            double range = expected[t].Max() - expected[t].Min();
-            for (int v = 0; v < expected[t].Length; v++)
+            BitNetWeights weights = Load(GgufBuilder.TinyBitNet(blocks: 2, seed: seed));
+            var random = new Random(seed * 7);
+            int[] tokens = [.. Enumerable.Range(0, 16).Select(_ => random.Next(8))];
+            float[][] actual = Run(weights, tokens);
+            double[][] expected = NaiveReference.Run(weights, tokens);
+            for (int t = 0; t < tokens.Length; t++)
             {
-                // Half-precision rounding and int8 requantization differ slightly between the two; wiring errors
-                // (wrong head, wrong pairing, missing norm) change logits by a large fraction of their range.
-                Assert.True(Math.Abs(actual[t][v] - expected[t][v]) <= 0.05 * range, $"position {t}, token {v}: {actual[t][v]} vs {expected[t][v]}");
+                cosineSum += Cosine(actual[t], expected[t]);
+                positions++;
+                if (ArgMax(actual[t]) != ArgMax(expected[t]))
+                {
+                    differentTop++;
+                }
             }
         }
+
+        double meanCosine = cosineSum / positions;
+        Assert.True(meanCosine >= 0.99, $"mean cosine {meanCosine:F5}");
+        Assert.True(differentTop <= positions * 0.08, $"different top token at {differentTop} of {positions} positions");
+    }
+
+    [Fact]
+    public void Cache_growth_does_not_change_results()
+    {
+        BitNetWeights weights = Load(GgufBuilder.TinyBitNet(contextLength: 40));
+        int[] tokens = [.. Enumerable.Range(0, 40).Select(i => (i * 5) % 8)];
+        var growing = new ForwardPass(weights, new ScalarTernaryKernel(), initialCapacity: 1);
+        var fixedSize = new ForwardPass(weights, new ScalarTernaryKernel(), initialCapacity: 40);
+        foreach (int token in tokens)
+        {
+            Assert.Equal(fixedSize.Next(token).ToArray(), growing.Next(token).ToArray());
+        }
+    }
+
+    [Fact]
+    public void A_shorter_context_can_be_chosen()
+    {
+        var pass = new ForwardPass(s_tiny, new ScalarTernaryKernel(), contextLength: 3);
+        for (int i = 0; i < 3; i++)
+        {
+            pass.Next(i);
+        }
+
+        Assert.Throws<InvalidOperationException>(() => pass.Next(0));
+        Assert.Throws<ArgumentOutOfRangeException>(() => new ForwardPass(s_tiny, new ScalarTernaryKernel(), contextLength: 17));
+        Assert.Throws<ArgumentOutOfRangeException>(() => new ForwardPass(s_tiny, new ScalarTernaryKernel(), contextLength: 0));
+    }
+
+    // Weights are checked to be finite at load; values too large for float arithmetic are caught at the logits.
+    [Fact]
+    public void Logits_that_overflow_are_an_error_not_a_nan()
+    {
+        byte[] huge = new byte[128 * 4];
+        for (int i = 0; i < 128; i++)
+        {
+            System.Buffers.Binary.BinaryPrimitives.WriteSingleLittleEndian(huge.AsSpan(i * 4), 3e38f);
+        }
+
+        BitNetWeights weights = Load(GgufBuilder.TinyBitNet().WithTensor("output_norm.weight", t => t with { Data = huge }));
+        var pass = new ForwardPass(weights, new ScalarTernaryKernel());
+        Assert.Equal(ModelFileErrorCodes.TensorData, Assert.Throws<ModelFileException>(() => pass.Next(1)).Code);
+    }
+
+    private static int ArgMax(IReadOnlyList<float> values) => values.Select((v, i) => (v, i)).MaxBy(p => p.v).i;
+
+    private static int ArgMax(IReadOnlyList<double> values) => values.Select((v, i) => (v, i)).MaxBy(p => p.v).i;
+
+    private static double Cosine(float[] a, double[] b)
+    {
+        double dot = 0, na = 0, nb = 0;
+        for (int i = 0; i < a.Length; i++)
+        {
+            dot += a[i] * b[i];
+            na += (double)a[i] * a[i];
+            nb += b[i] * b[i];
+        }
+
+        return dot / Math.Sqrt(na * nb);
     }
 
     [Fact]

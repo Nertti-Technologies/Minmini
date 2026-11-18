@@ -38,8 +38,9 @@ public static class ActivationQuantizer
 
     /// <summary>
     /// Converts a kernel dot product to the float output: dot / activationScale * weightScale, in float, in that
-    /// order. The reference computes (float)sum_of_codes - activation_sum first; both are integers below 2^24, so that
-    /// difference is exact in float and equals (float)dot.
+    /// order. The reference computes (float)sum_of_codes - activation_sum first. For rows of up to 66,052 weights
+    /// (2^24 / 254) both are integers below 2^24, so that difference is exact in float and equals (float)dot; the
+    /// official model's longest row is 6,912. Longer rows can round differently from the reference.
     /// </summary>
     public static float Rescale(int dot, float activationScale, float weightScale) => (float)dot / activationScale * weightScale;
 }
