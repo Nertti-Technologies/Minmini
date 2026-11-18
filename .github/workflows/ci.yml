@@ -75,16 +75,14 @@ jobs:
     timeout-minutes: 20
     strategy:
       fail-fast: false
+      # The repository is private, and macOS minutes count ten times against the Actions
+      # allowance, so macOS joins the matrix only in runs started by hand (Actions tab, or
+      # gh workflow run ci.yml). A phase gate needs all four platforms green (ADR-005), so
+      # start one by hand before each gate. The two lists differ only by the macOS entry.
       matrix:
-        include:
-          - name: Windows x64
-            os: windows-2025
-          - name: Linux x64
-            os: ubuntu-24.04
-          - name: Linux ARM64
-            os: ubuntu-24.04-arm
-          - name: macOS ARM64
-            os: macos-15
+        include: ${{ fromJSON(github.event_name == 'workflow_dispatch'
+          && '[{"name":"Windows x64","os":"windows-2025"},{"name":"Linux x64","os":"ubuntu-24.04"},{"name":"Linux ARM64","os":"ubuntu-24.04-arm"},{"name":"macOS ARM64","os":"macos-15"}]'
+          || '[{"name":"Windows x64","os":"windows-2025"},{"name":"Linux x64","os":"ubuntu-24.04"},{"name":"Linux ARM64","os":"ubuntu-24.04-arm"}]') }}
 
     env:
       DOTNET_NOLOGO: true
