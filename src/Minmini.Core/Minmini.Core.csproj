@@ -7,7 +7,8 @@
   </ItemGroup>
   <ItemGroup>
     <InternalsVisibleTo Include="Minmini.Core.Tests" />
-    <!-- Loads the tiny synthetic model with a test manifest. -->
+    <!-- Load the tiny synthetic model with a test manifest. -->
     <InternalsVisibleTo Include="Minmini.Extensions.AI.Tests" />
+    <InternalsVisibleTo Include="Minmini.Cli.Tests" />
   </ItemGroup>
 </Project>

@@ -1,0 +1,192 @@
+using System.Security.Cryptography;
+using Minmini.Testing;
+using Minmini.Tokenizer;
+using Xunit;
+
+namespace Minmini.Cli.Tests;
+
+/// <summary>P4-T03: the run, verify and bench commands, in process, on the tiny synthetic model.</summary>
+public sealed class CommandLineTests : IDisposable
+{
+    private readonly string _path = Path.Combine(Path.GetTempPath(), $"minmini-{Guid.NewGuid():N}.gguf");
+    private readonly ModelManifest _manifest;
+    private readonly StringWriter _output = new();
+    private readonly StringWriter _error = new();
+    private ModelSource? _loaded;
+
+    public CommandLineTests()
+    {
+        byte[] bytes = GgufBuilder.TinyChatModel().Build();
+        File.WriteAllBytes(_path, bytes);
+        _manifest = new ModelManifest([new("Tiny test model", Convert.ToHexStringLower(SHA256.HashData(bytes)), PreTokenizer.Llama3, ChatFormat.BitNetB158, bytes.Length)]);
+    }
+
+    public void Dispose()
+    {
+        File.Delete(_path);
+        _output.Dispose();
+        _error.Dispose();
+    }
+
+    // The tiny model is in a test manifest, so loads go through the internal path; anything else uses the real one.
+    private Task<int> Run(params string[] args) => Run(TestContext.Current.CancellationToken, args);
+
+    private Task<int> Run(CancellationToken cancellationToken, params string[] args) =>
+        new CommandLine(
+            (source, options, c) =>
+            {
+                _loaded = source;
+                return source.FilePath == _path ? TernaryModel.LoadAsync(_path, options, _manifest, c) : TernaryModel.LoadAsync(source, options, c);
+            },
+            _output,
+            _error).RunAsync(args, cancellationToken);
+
+    private async Task<string> ModelText(string prompt, int maxTokens)
+    {
+        await using TernaryModel model = await TernaryModel.LoadAsync(_path, null, _manifest, TestContext.Current.CancellationToken);
+        var text = new System.Text.StringBuilder();
+        await foreach (GeneratedToken token in model.GenerateAsync([new(ChatTurnRole.User, prompt)], new GenerationOptions { Sampling = SamplingOptions.Greedy, MaxTokens = maxTokens }, TestContext.Current.CancellationToken))
+        {
+            text.Append(token.Text);
+        }
+
+        return text.ToString();
+    }
+
+    [Fact]
+    public async Task Run_prints_the_reply_on_standard_output_and_status_on_standard_error()
+    {
+        Assert.Equal(CommandLine.Success, await Run("run", "-m", _path, "-p", "Hi there", "--temperature", "0", "--max-tokens", "6"));
+        Assert.Equal(await ModelText("Hi there", 6) + Environment.NewLine, _output.ToString());
+        string status = _error.ToString();
+        Assert.Contains("model     Tiny test model", status, StringComparison.Ordinal);
+        Assert.Contains("verify    sha256 ok   metadata ok", status, StringComparison.Ordinal);
+        Assert.Contains("kernel    scalar", status, StringComparison.Ordinal);
+        Assert.Matches(@"output    (1 token|\d+ tokens)    ", status);
+        Assert.DoesNotContain("Hi there", status, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task Quiet_prints_only_the_reply()
+    {
+        Assert.Equal(CommandLine.Success, await Run("run", "--model", _path, "--prompt", "Hi", "--seed", "3", "--max-tokens", "4", "-q", "--system", "Be brief."));
+        Assert.Empty(_error.ToString());
+        Assert.NotEmpty(_output.ToString());
+    }
+
+    [Fact]
+    public async Task Verify_passes_a_good_model()
+    {
+        Assert.Equal(CommandLine.Success, await Run("verify", "-m", _path));
+        Assert.Contains("verify    sha256 ok   metadata ok", _error.ToString(), StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task Verify_reports_a_broken_file_by_its_code()
+    {
+        string broken = _path + ".broken.gguf";
+        await File.WriteAllBytesAsync(broken, [0x47, 0x47, 0x55, 0x46, 9, 0, 0, 0], TestContext.Current.CancellationToken);
+        try
+        {
+            Assert.Equal(CommandLine.Failed, await Run("verify", "-m", broken));
+            Assert.Matches(@"^error MN1\d{3}: ", _error.ToString());
+        }
+        finally
+        {
+            File.Delete(broken);
+        }
+    }
+
+    [Fact]
+    public async Task An_unknown_hub_repository_is_mn5001()
+    {
+        Assert.Equal(CommandLine.Failed, await Run("verify", "-m", "someone/other-model", "--cache", Path.GetTempPath()));
+        Assert.StartsWith("error MN5001: ", _error.ToString(), StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task A_model_file_that_does_not_exist_is_mn1009()
+    {
+        Assert.Equal(CommandLine.Failed, await Run("verify", "-m", Path.Combine(Path.GetTempPath(), $"{Guid.NewGuid():N}.gguf")));
+        Assert.StartsWith("error MN1009: ", _error.ToString(), StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData("microsoft/bitnet-b1.58-2B-4T-gguf", true)]
+    [InlineData("models/model.gguf", false)]
+    [InlineData("./owner/name", false)]
+    [InlineData("/owner/name", false)]
+    [InlineData("a/b/c", false)]
+    [InlineData("model.gguf", false)]
+    public void A_model_argument_is_a_file_or_a_hub_repository(string model, bool hub) =>
+        Assert.Equal(hub, CommandLine.Source(model).Repository is not null);
+
+    [Fact]
+    public async Task An_existing_file_wins_over_the_hub_form()
+    {
+        Assert.Equal(CommandLine.Success, await Run("verify", "-m", _path));
+        Assert.Equal(_path, _loaded?.FilePath);
+    }
+
+    [Fact]
+    public async Task Bench_reports_median_min_max_and_spread()
+    {
+        Assert.Equal(CommandLine.Success, await Run("bench", "-m", _path, "--runs", "3", "--warmup", "1", "--max-tokens", "4", "-p", "secret prompt text"));
+        string report = _output.ToString();
+        Assert.Contains("runs         3 measured, 1 warm-up discarded; greedy;", report, StringComparison.Ordinal);
+        Assert.Matches(@"generation \(tok/s\)\s+[\d.]+\s+[\d.]+\s+[\d.]+\s+\d+\s?%", report);
+        Assert.Contains("first token (s)", report, StringComparison.Ordinal);
+        Assert.Contains("peak memory (MB)", report, StringComparison.Ordinal);
+        Assert.Contains("fewer than 10 measured runs", report, StringComparison.Ordinal);
+        Assert.Contains("<prompt, 18 characters>", report, StringComparison.Ordinal);
+        Assert.DoesNotContain("secret prompt text", report, StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData]
+    [InlineData("launch")]
+    [InlineData("run", "-p", "Hi")]
+    [InlineData("run", "-m", "x.gguf", "-p", "Hi", "--max-tokens", "zero")]
+    [InlineData("run", "-m", "x.gguf", "-p", "Hi", "--max-tokens", "0")]
+    [InlineData("run", "-m", "x.gguf", "-p", "Hi", "--temperature", "-1")]
+    [InlineData("run", "-m", "x.gguf", "-p", "Hi", "--colour")]
+    [InlineData("run", "-m", "x.gguf", "-m", "y.gguf", "-p", "Hi")]
+    [InlineData("run", "-m", "x.gguf", "-p")]
+    [InlineData("run", "-m", "x.gguf", "stray")]
+    [InlineData("bench", "-m", "x.gguf", "--runs", "0")]
+    [InlineData("verify", "-m", "x.gguf", "-p", "Hi")]
+    public async Task A_wrong_command_line_is_a_usage_error_without_loading(params string[] args)
+    {
+        Assert.Equal(CommandLine.Usage, await Run(args));
+        Assert.StartsWith("minmini: ", _error.ToString(), StringComparison.Ordinal);
+        Assert.Contains("minmini --help", _error.ToString(), StringComparison.Ordinal);
+        Assert.Null(_loaded);
+    }
+
+    [Theory]
+    [InlineData("--help")]
+    [InlineData("run", "--help")]
+    [InlineData("verify", "-h")]
+    [InlineData("bench", "--help")]
+    public async Task Help_is_printed_and_succeeds(params string[] args)
+    {
+        Assert.Equal(CommandLine.Success, await Run(args));
+        Assert.StartsWith("Usage: minmini", _output.ToString(), StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task Version_is_printed()
+    {
+        Assert.Equal(CommandLine.Success, await Run("--version"));
+        Assert.NotEmpty(_output.ToString().Trim());
+    }
+
+    [Fact]
+    public async Task Cancelling_exits_with_130()
+    {
+        using var cancel = new CancellationTokenSource();
+        await cancel.CancelAsync();
+        Assert.Equal(CommandLine.Cancelled, await Run(cancel.Token, "run", "-m", _path, "-p", "Hi"));
+        Assert.Contains("cancelled", _error.ToString(), StringComparison.Ordinal);
+    }
+}

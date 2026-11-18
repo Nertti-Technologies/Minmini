@@ -10,6 +10,9 @@
     <ToolCommandName>minmini</ToolCommandName>
   </PropertyGroup>
   <ItemGroup>
+    <InternalsVisibleTo Include="Minmini.Cli.Tests" />
+  </ItemGroup>
+  <ItemGroup>
     <ProjectReference Include="..\Minmini.Core\Minmini.Core.csproj" />
   </ItemGroup>
 </Project>
