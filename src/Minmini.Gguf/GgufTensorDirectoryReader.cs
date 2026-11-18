@@ -166,7 +166,7 @@ internal static class GgufTensorDirectoryReader
 
         if (end != fileLength)
         {
-            throw Layout($"the file has {fileLength - end} bytes after the last tensor. The file is corrupt or was not written by a supported converter.");
+            throw Layout($"the file has {fileLength - end} bytes after the last tensor.");
         }
     }
 

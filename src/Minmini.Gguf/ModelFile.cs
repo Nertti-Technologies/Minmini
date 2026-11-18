@@ -65,7 +65,7 @@ public static class ModelFile
         public TensorInfo GetTensor(string name) =>
             _byName.TryGetValue(name, out TensorInfo? tensor)
                 ? tensor
-                : throw new ModelFileException(ModelFileErrorCodes.TensorShape, $"the model file has no tensor '{name}'.");
+                : throw new ModelFileException(ModelFileErrorCodes.TensorShape, $"the model file has no tensor '{name}'. Tensor names follow the BitNet b1.58 layout, for example 'blk.0.attn_q.weight'.");
 
         public void CopyTensor(TensorInfo tensor, Span<byte> destination)
         {

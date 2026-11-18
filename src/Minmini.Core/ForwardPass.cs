@@ -123,9 +123,9 @@ internal sealed class ForwardPass
             if (!float.IsFinite(_logits[t]))
             {
                 // Weights are checked to be finite at load, so only values too large for float arithmetic get here.
-                throw new ModelFileException(
-                    ModelFileErrorCodes.TensorData,
-                    $"the model produced a logit that is not a finite number at position {Position}. Its weights are out of range; the file is corrupt or not a supported model.");
+                throw new GenerationException(
+                    GenerationErrorCodes.NonFiniteLogits,
+                    $"the model produced a logit that is not a finite number at position {Position}. Its weights are out of range; the file is corrupt or not a supported model. Use the published BitNet b1.58 GGUF file.");
             }
         }
 

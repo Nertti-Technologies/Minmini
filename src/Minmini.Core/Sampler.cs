@@ -49,7 +49,7 @@ public sealed class Sampler : ISampler
             {
                 throw new GenerationException(
                     GenerationErrorCodes.NonFiniteLogits,
-                    $"the model produced a logit that is not a finite number (token {i}). The model file is corrupt or its weights are out of range.");
+                    $"the model produced a logit that is not a finite number (token {i}). The model file is corrupt or its weights are out of range; use the published BitNet b1.58 GGUF file.");
             }
         }
 

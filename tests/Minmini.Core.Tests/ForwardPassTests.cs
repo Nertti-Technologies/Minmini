@@ -156,7 +156,7 @@ public sealed class ForwardPassTests
 
         BitNetWeights weights = Load(GgufBuilder.TinyBitNet().WithTensor("output_norm.weight", t => t with { Data = huge }));
         var pass = new ForwardPass(weights, new ScalarTernaryKernel());
-        Assert.Equal(ModelFileErrorCodes.TensorData, Assert.Throws<ModelFileException>(() => pass.Next(1)).Code);
+        Assert.Equal(GenerationErrorCodes.NonFiniteLogits, Assert.Throws<GenerationException>(() => pass.Next(1)).Code);
     }
 
     private static int ArgMax(IReadOnlyList<float> values) => values.Select((v, i) => (v, i)).MaxBy(p => p.v).i;

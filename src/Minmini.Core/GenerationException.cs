@@ -3,13 +3,22 @@ namespace Minmini.Core;
 /// <summary>Stable error codes for generation problems (MN4xxx). Codes never change meaning once released.</summary>
 public static class GenerationErrorCodes
 {
-    /// <summary>A sampling option is outside its allowed range.</summary>
+    /// <summary>
+    /// An option is outside its allowed range: a <see cref="SamplingOptions"/> value, <see cref="GenerationOptions.MaxTokens"/>
+    /// or <see cref="ModelOptions.ContextTokens"/>. The message names the option and its range.
+    /// </summary>
     public const string InvalidOptions = "MN4001";
 
-    /// <summary>The prompt, or prompt and reply together, does not fit in the context length.</summary>
+    /// <summary>
+    /// The prompt, or prompt and reply together, does not fit in the context length. Tokens generated before the
+    /// context filled have been delivered.
+    /// </summary>
     public const string ContextFull = "MN4002";
 
-    /// <summary>The model produced a logit that is not a finite number.</summary>
+    /// <summary>
+    /// The model produced a logit that is not a finite number. Weights are checked at load, so this means values too
+    /// large for float arithmetic: the file is corrupt or not a supported model.
+    /// </summary>
     public const string NonFiniteLogits = "MN4003";
 }
 
