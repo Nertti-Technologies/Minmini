@@ -1,5 +1,12 @@
 <Project Sdk="Microsoft.NET.Sdk">
-  <!-- IChatClient adapter and DI registration. The only project that may reference a third-party package; it is added in P4-T02 with its notice (ADR-002, ADR-006). -->
+  <!-- IChatClient adapter and DI registration. The only project that may reference third-party packages (ADR-002, decision 36). -->
+  <ItemGroup>
+    <PackageReference Include="Microsoft.Extensions.AI.Abstractions" />
+    <PackageReference Include="Microsoft.Extensions.DependencyInjection.Abstractions" />
+  </ItemGroup>
+  <ItemGroup>
+    <InternalsVisibleTo Include="Minmini.Extensions.AI.Tests" />
+  </ItemGroup>
   <ItemGroup>
     <ProjectReference Include="..\Minmini.Core\Minmini.Core.csproj" />
   </ItemGroup>

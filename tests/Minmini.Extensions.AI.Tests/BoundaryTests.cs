@@ -10,7 +10,7 @@ public sealed class BoundaryTests
     private static readonly ProjectBoundary s_boundary = new(
         "Minmini.Extensions.AI",
         allowedProjects: ["Minmini.Gguf", "Minmini.Tokenizer", "Minmini.Kernels", "Minmini.Core"],
-        allowedPackages: ["Microsoft.Extensions.AI.Abstractions"],
+        allowedPackages: ["Microsoft.Extensions.AI.Abstractions", "Microsoft.Extensions.DependencyInjection.Abstractions"],
         allowsUnsafe: false);
 
     [Fact]

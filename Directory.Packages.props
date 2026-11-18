@@ -5,6 +5,11 @@
     <CentralPackageTransitivePinningEnabled>true</CentralPackageTransitivePinningEnabled>
   </PropertyGroup>
   <ItemGroup>
+    <!-- Shipped by Minmini.Extensions.AI. MIT, Microsoft; notices via THIRD-PARTY-NOTICES.txt (ADR-001, decision 36). -->
+    <PackageVersion Include="Microsoft.Extensions.AI.Abstractions" Version="11.0.0" />
+    <PackageVersion Include="Microsoft.Extensions.DependencyInjection.Abstractions" Version="11.0.0" />
+  </ItemGroup>
+  <ItemGroup>
     <!-- Test-only, never shipped. Apache-2.0. -->
     <PackageVersion Include="xunit.v3" Version="4.0.3" />
   </ItemGroup>

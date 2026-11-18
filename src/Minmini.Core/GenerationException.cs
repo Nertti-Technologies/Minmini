@@ -22,6 +22,12 @@ public static class GenerationErrorCodes
     /// large for float arithmetic: the file is corrupt or not a supported model.
     /// </summary>
     public const string NonFiniteLogits = "MN4003";
+
+    /// <summary>
+    /// A chat message holds something this text-only model cannot use, such as an image, audio, a tool call or tool
+    /// result, or a role other than system, user and assistant. Nothing is dropped silently; the message names what.
+    /// </summary>
+    public const string UnsupportedContent = "MN4004";
 }
 
 /// <summary>
