@@ -7,6 +7,8 @@
     <!-- NuGet IDs are case-insensitive: without this the ID would default to the assembly name and collide with the core package Minmini. -->
     <PackageId>Minmini.Cli</PackageId>
     <PackAsTool>true</PackAsTool>
+    <IsPackable>true</IsPackable>
+    <Description>The minmini command: run, verify and benchmark BitNet b1.58 models on the CPU. Prerelease.</Description>
     <ToolCommandName>minmini</ToolCommandName>
   </PropertyGroup>
   <ItemGroup>
@@ -14,5 +16,9 @@
   </ItemGroup>
   <ItemGroup>
     <ProjectReference Include="..\Minmini.Core\Minmini.Core.csproj" />
+    <!-- Core carries these privately (decision 37), so the tool references them itself to have them copied beside it. -->
+    <ProjectReference Include="..\Minmini.Gguf\Minmini.Gguf.csproj" />
+    <ProjectReference Include="..\Minmini.Tokenizer\Minmini.Tokenizer.csproj" />
+    <ProjectReference Include="..\Minmini.Kernels\Minmini.Kernels.csproj" />
   </ItemGroup>
 </Project>

@@ -1,10 +1,25 @@
 <Project Sdk="Microsoft.NET.Sdk">
-  <!-- Forward pass, KV cache, sampler and generation loop. Contracts: TernaryModel, ISampler (ADR-002). -->
+  <!-- Forward pass, KV cache, sampler, generation loop, model download. Contract: TernaryModel (ADR-002).
+       Packs as Minmini, carrying the three assemblies below inside it rather than as package dependencies
+       (decision 37). PrivateAssets="all" keeps them out of the dependency list; it also stops them flowing
+       to projects that reference this one, so those reference the ones they use directly. -->
+  <PropertyGroup>
+    <IsPackable>true</IsPackable>
+    <PackageId>Minmini</PackageId>
+    <Description>Runs BitNet b1.58 ternary-weight language models on the CPU in pure managed code: GGUF loading with strict validation, tokenizer, generation, and verified model download. Prerelease.</Description>
+    <TargetsForTfmSpecificBuildOutput>$(TargetsForTfmSpecificBuildOutput);IncludeBundledAssemblies</TargetsForTfmSpecificBuildOutput>
+  </PropertyGroup>
   <ItemGroup>
-    <ProjectReference Include="..\Minmini.Gguf\Minmini.Gguf.csproj" />
-    <ProjectReference Include="..\Minmini.Tokenizer\Minmini.Tokenizer.csproj" />
-    <ProjectReference Include="..\Minmini.Kernels\Minmini.Kernels.csproj" />
+    <ProjectReference Include="..\Minmini.Gguf\Minmini.Gguf.csproj" PrivateAssets="all" />
+    <ProjectReference Include="..\Minmini.Tokenizer\Minmini.Tokenizer.csproj" PrivateAssets="all" />
+    <ProjectReference Include="..\Minmini.Kernels\Minmini.Kernels.csproj" PrivateAssets="all" />
   </ItemGroup>
+  <!-- Puts the bundled assemblies (and their XML docs) next to Minmini.Core.dll in lib/<framework>/. -->
+  <Target Name="IncludeBundledAssemblies" DependsOnTargets="ResolveReferences">
+    <ItemGroup>
+      <BuildOutputInPackage Include="@(ReferenceCopyLocalPaths->WithMetadataValue('ReferenceSourceTarget', 'ProjectReference'))" Condition="'%(Extension)' == '.dll' or '%(Extension)' == '.xml'" />
+    </ItemGroup>
+  </Target>
   <ItemGroup>
     <InternalsVisibleTo Include="Minmini.Core.Tests" />
     <!-- Load the tiny synthetic model with a test manifest. -->

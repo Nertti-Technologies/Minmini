@@ -47,20 +47,10 @@ jobs:
       - name: Third-party notices are current
         run: dotnet run build/notices.cs -- --check
 
-      # Packaging is switched on per project in P4-T05; until then, force it to prove that every
-      # package, library and tool alike, carries the licence and notices.
-      - name: Packages carry licence and notices
-        run: |
-          for project in src/Minmini.Core src/Minmini.Cli; do
-            dotnet pack "$project" -c Release -p:IsPackable=true -o "$RUNNER_TEMP/packages"
-          done
-          for package in "$RUNNER_TEMP"/packages/*.nupkg; do
-            for file in LICENSE NOTICE THIRD-PARTY-NOTICES.txt; do
-              unzip -l "$package" | awk '{print $4}' | grep -qx "$file" \
-                || { echo "error: $(basename "$package") does not contain $file"; exit 1; }
-            done
-            echo "$(basename "$package"): LICENSE, NOTICE and THIRD-PARTY-NOTICES.txt present"
-          done
+      # The three packages, their shared prerelease version, contents, legal files and dependencies
+      # (decisions 36-38). The local gate runs the same script.
+      - name: Package shape
+        run: build/check-packages.sh
 
   build-and-test:
     name: ${{ matrix.name }}

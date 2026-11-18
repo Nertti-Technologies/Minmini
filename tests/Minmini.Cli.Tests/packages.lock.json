@@ -129,18 +129,16 @@
           "xunit.v3.runner.common": "[4.0.3]"
         }
       },
+      "Minmini": {
+        "type": "Project"
+      },
       "minmini.cli": {
         "type": "Project",
         "dependencies": {
-          "Minmini.Core": "[1.0.0, )"
-        }
-      },
-      "minmini.core": {
-        "type": "Project",
-        "dependencies": {
-          "Minmini.Gguf": "[1.0.0, )",
-          "Minmini.Kernels": "[1.0.0, )",
-          "Minmini.Tokenizer": "[1.0.0, )"
+          "Minmini": "[0.1.0-preview.1, )",
+          "Minmini.Gguf": "[0.1.0-preview.1, )",
+          "Minmini.Kernels": "[0.1.0-preview.1, )",
+          "Minmini.Tokenizer": "[0.1.0-preview.1, )"
         }
       },
       "minmini.gguf": {
@@ -149,7 +147,7 @@
       "minmini.kernels": {
         "type": "Project",
         "dependencies": {
-          "Minmini.Gguf": "[1.0.0, )"
+          "Minmini.Gguf": "[0.1.0-preview.1, )"
         }
       },
       "minmini.testing": {
@@ -158,7 +156,7 @@
       "minmini.tokenizer": {
         "type": "Project",
         "dependencies": {
-          "Minmini.Gguf": "[1.0.0, )"
+          "Minmini.Gguf": "[0.1.0-preview.1, )"
         }
       }
     },
@@ -290,18 +288,16 @@
           "xunit.v3.runner.common": "[4.0.3]"
         }
       },
+      "Minmini": {
+        "type": "Project"
+      },
       "minmini.cli": {
         "type": "Project",
         "dependencies": {
-          "Minmini.Core": "[1.0.0, )"
-        }
-      },
-      "minmini.core": {
-        "type": "Project",
-        "dependencies": {
-          "Minmini.Gguf": "[1.0.0, )",
-          "Minmini.Kernels": "[1.0.0, )",
-          "Minmini.Tokenizer": "[1.0.0, )"
+          "Minmini": "[0.1.0-preview.1, )",
+          "Minmini.Gguf": "[0.1.0-preview.1, )",
+          "Minmini.Kernels": "[0.1.0-preview.1, )",
+          "Minmini.Tokenizer": "[0.1.0-preview.1, )"
         }
       },
       "minmini.gguf": {
@@ -310,7 +306,7 @@
       "minmini.kernels": {
         "type": "Project",
         "dependencies": {
-          "Minmini.Gguf": "[1.0.0, )"
+          "Minmini.Gguf": "[0.1.0-preview.1, )"
         }
       },
       "minmini.testing": {
@@ -319,7 +315,7 @@
       "minmini.tokenizer": {
         "type": "Project",
         "dependencies": {
-          "Minmini.Gguf": "[1.0.0, )"
+          "Minmini.Gguf": "[0.1.0-preview.1, )"
         }
       }
     }

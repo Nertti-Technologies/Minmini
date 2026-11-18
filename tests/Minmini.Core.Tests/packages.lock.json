@@ -129,13 +129,8 @@
           "xunit.v3.runner.common": "[4.0.3]"
         }
       },
-      "minmini.core": {
-        "type": "Project",
-        "dependencies": {
-          "Minmini.Gguf": "[1.0.0, )",
-          "Minmini.Kernels": "[1.0.0, )",
-          "Minmini.Tokenizer": "[1.0.0, )"
-        }
+      "Minmini": {
+        "type": "Project"
       },
       "minmini.gguf": {
         "type": "Project"
@@ -143,7 +138,7 @@
       "minmini.kernels": {
         "type": "Project",
         "dependencies": {
-          "Minmini.Gguf": "[1.0.0, )"
+          "Minmini.Gguf": "[0.1.0-preview.1, )"
         }
       },
       "minmini.testing": {
@@ -152,7 +147,7 @@
       "minmini.tokenizer": {
         "type": "Project",
         "dependencies": {
-          "Minmini.Gguf": "[1.0.0, )"
+          "Minmini.Gguf": "[0.1.0-preview.1, )"
         }
       }
     },
@@ -284,13 +279,8 @@
           "xunit.v3.runner.common": "[4.0.3]"
         }
       },
-      "minmini.core": {
-        "type": "Project",
-        "dependencies": {
-          "Minmini.Gguf": "[1.0.0, )",
-          "Minmini.Kernels": "[1.0.0, )",
-          "Minmini.Tokenizer": "[1.0.0, )"
-        }
+      "Minmini": {
+        "type": "Project"
       },
       "minmini.gguf": {
         "type": "Project"
@@ -298,7 +288,7 @@
       "minmini.kernels": {
         "type": "Project",
         "dependencies": {
-          "Minmini.Gguf": "[1.0.0, )"
+          "Minmini.Gguf": "[0.1.0-preview.1, )"
         }
       },
       "minmini.testing": {
@@ -307,7 +297,7 @@
       "minmini.tokenizer": {
         "type": "Project",
         "dependencies": {
-          "Minmini.Gguf": "[1.0.0, )"
+          "Minmini.Gguf": "[0.1.0-preview.1, )"
         }
       }
     }

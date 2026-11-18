@@ -7,6 +7,10 @@
   </ItemGroup>
   <ItemGroup>
     <ProjectReference Include="..\..\src\Minmini.Cli\Minmini.Cli.csproj" />
+    <ProjectReference Include="..\..\src\Minmini.Core\Minmini.Core.csproj" />
+    <ProjectReference Include="..\..\src\Minmini.Gguf\Minmini.Gguf.csproj" />
+    <ProjectReference Include="..\..\src\Minmini.Tokenizer\Minmini.Tokenizer.csproj" />
+    <ProjectReference Include="..\..\src\Minmini.Kernels\Minmini.Kernels.csproj" />
     <ProjectReference Include="..\Minmini.Testing\Minmini.Testing.csproj" />
   </ItemGroup>
 </Project>

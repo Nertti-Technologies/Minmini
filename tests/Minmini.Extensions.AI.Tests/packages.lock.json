@@ -129,20 +129,15 @@
           "xunit.v3.runner.common": "[4.0.3]"
         }
       },
-      "minmini.core": {
-        "type": "Project",
-        "dependencies": {
-          "Minmini.Gguf": "[1.0.0, )",
-          "Minmini.Kernels": "[1.0.0, )",
-          "Minmini.Tokenizer": "[1.0.0, )"
-        }
+      "Minmini": {
+        "type": "Project"
       },
       "minmini.extensions.ai": {
         "type": "Project",
         "dependencies": {
           "Microsoft.Extensions.AI.Abstractions": "[11.0.0, )",
           "Microsoft.Extensions.DependencyInjection.Abstractions": "[11.0.0, )",
-          "Minmini.Core": "[1.0.0, )"
+          "Minmini": "[0.1.0-preview.1, )"
         }
       },
       "minmini.gguf": {
@@ -151,7 +146,7 @@
       "minmini.kernels": {
         "type": "Project",
         "dependencies": {
-          "Minmini.Gguf": "[1.0.0, )"
+          "Minmini.Gguf": "[0.1.0-preview.1, )"
         }
       },
       "minmini.testing": {
@@ -160,7 +155,7 @@
       "minmini.tokenizer": {
         "type": "Project",
         "dependencies": {
-          "Minmini.Gguf": "[1.0.0, )"
+          "Minmini.Gguf": "[0.1.0-preview.1, )"
         }
       },
       "Microsoft.Extensions.AI.Abstractions": {
@@ -304,19 +299,14 @@
           "xunit.v3.runner.common": "[4.0.3]"
         }
       },
-      "minmini.core": {
-        "type": "Project",
-        "dependencies": {
-          "Minmini.Gguf": "[1.0.0, )",
-          "Minmini.Kernels": "[1.0.0, )",
-          "Minmini.Tokenizer": "[1.0.0, )"
-        }
+      "Minmini": {
+        "type": "Project"
       },
       "minmini.extensions.ai": {
         "type": "Project",
         "dependencies": {
           "Microsoft.Extensions.AI.Abstractions": "[11.0.0, )",
-          "Minmini.Core": "[1.0.0, )"
+          "Minmini": "[0.1.0-preview.1, )"
         }
       },
       "minmini.gguf": {
@@ -325,7 +315,7 @@
       "minmini.kernels": {
         "type": "Project",
         "dependencies": {
-          "Minmini.Gguf": "[1.0.0, )"
+          "Minmini.Gguf": "[0.1.0-preview.1, )"
         }
       },
       "minmini.testing": {
@@ -334,7 +324,7 @@
       "minmini.tokenizer": {
         "type": "Project",
         "dependencies": {
-          "Minmini.Gguf": "[1.0.0, )"
+          "Minmini.Gguf": "[0.1.0-preview.1, )"
         }
       },
       "Microsoft.Extensions.AI.Abstractions": {

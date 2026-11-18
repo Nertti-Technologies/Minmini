@@ -138,7 +138,7 @@
       "minmini.tokenizer": {
         "type": "Project",
         "dependencies": {
-          "Minmini.Gguf": "[1.0.0, )"
+          "Minmini.Gguf": "[0.1.0-preview.1, )"
         }
       }
     },
@@ -279,7 +279,7 @@
       "minmini.tokenizer": {
         "type": "Project",
         "dependencies": {
-          "Minmini.Gguf": "[1.0.0, )"
+          "Minmini.Gguf": "[0.1.0-preview.1, )"
         }
       }
     }

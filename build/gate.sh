@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Local gate: run before every commit and before every push. CI runs these checks too, and adds the
-# tracked-files self-test, a package-contents check and more platforms (.github/workflows/ci.yml).
+# tracked-files self-test and more platforms (.github/workflows/ci.yml).
 #
 #   build/gate.sh
 #
@@ -9,6 +9,7 @@
 # 3. THIRD-PARTY-NOTICES.txt matches what the shipped projects contain, and every licence is allowed
 # 4. clean (non-incremental) build of both frameworks with warnings as errors
 # 5. all tests on both frameworks
+# 6. the three packages have the planned shape, version, contents and dependencies
 
 set -euo pipefail
 cd "$(dirname "$0")/.."
@@ -35,6 +36,9 @@ dotnet build Minmini.slnx -c Release --no-incremental
 
 step "Test"
 dotnet test --solution Minmini.slnx -c Release --no-build
+
+step "Packages"
+build/check-packages.sh
 
 # Parity tests need golden data kept outside the repository (decision 11); without it they are skipped.
 if [ -z "${MINMINI_FIXTURES:-}" ]; then
