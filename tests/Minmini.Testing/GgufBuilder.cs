@@ -256,14 +256,38 @@ public sealed class GgufBuilder
     /// A complete, valid BitNet b1.58 file with small dimensions and seeded random weights: vocabulary 8, embedding
     /// 128 (one I2_S block per row), four query heads sharing two key-value heads of width 32, feed-forward 256.
     /// </summary>
-    public static GgufBuilder TinyBitNet(int blocks = 2, int seed = 1, uint contextLength = 16)
+    public static GgufBuilder TinyBitNet(int blocks = 2, int seed = 1, uint contextLength = 16) =>
+        Tiny(blocks, seed, contextLength, [.. Enumerable.Range(0, 8).Select(i => ((char)('a' + i)).ToString())], null, bos: 0, eos: 1);
+
+    /// <summary>
+    /// The tiny model with a vocabulary a real tokenizer can use: the 256 byte-level tokens, then
+    /// &lt;|begin_of_text|&gt; (256), &lt;|end_of_text|&gt; (257) and &lt;|eot_id|&gt; (258) as control tokens. Like the
+    /// official file, it does not name its pre-tokenizer.
+    /// </summary>
+    public static GgufBuilder TinyChatModel(int seed = 1, uint contextLength = 64)
     {
-        const int Vocabulary = 8, Embedding = 128, Heads = 4, KvHeads = 2, FeedForward = 256;
+        string[] tokens = [.. ByteLevelAlphabet(), "<|begin_of_text|>", "<|end_of_text|>", "<|eot_id|>"];
+        int[] types = [.. Enumerable.Repeat(1, 256), 3, 3, 3];
+        return Tiny(2, seed, contextLength, tokens, types, bos: 256, eos: 257);
+    }
+
+    /// <summary>The 256 byte-level token texts in byte order (printable Latin-1 bytes as themselves, the rest from U+0100).</summary>
+    public static string[] ByteLevelAlphabet()
+    {
+        int next = 256;
+        return [.. Enumerable.Range(0, 256).Select(b =>
+            b is (>= '!' and <= '~') or (>= 0xA1 and <= 0xAC) or (>= 0xAE and <= 0xFF) ? ((char)b).ToString() : ((char)next++).ToString())];
+    }
+
+    private static GgufBuilder Tiny(int blocks, int seed, uint contextLength, string[] tokens, int[]? types, uint bos, uint eos)
+    {
+        const int Embedding = 128, Heads = 4, KvHeads = 2, FeedForward = 256;
+        int vocabulary = tokens.Length;
         const int KvWidth = Embedding / Heads * KvHeads;
         var random = new Random(seed);
         GgufBuilder builder = new GgufBuilder()
             .AddString("general.architecture", "bitnet-b1.58")
-            .AddUInt32("bitnet-b1.58.vocab_size", Vocabulary)
+            .AddUInt32("bitnet-b1.58.vocab_size", (uint)vocabulary)
             .AddUInt32("bitnet-b1.58.context_length", contextLength)
             .AddUInt32("bitnet-b1.58.embedding_length", Embedding)
             .AddUInt32("bitnet-b1.58.block_count", (uint)blocks)
@@ -273,9 +297,9 @@ public sealed class GgufBuilder
             .AddUInt32("bitnet-b1.58.attention.head_count", Heads)
             .AddUInt32("bitnet-b1.58.attention.head_count_kv", KvHeads)
             .AddFloat32("bitnet-b1.58.attention.layer_norm_rms_epsilon", 1e-5f);
-        builder.AddTokenizer([.. Enumerable.Range(0, Vocabulary).Select(i => ((char)('a' + i)).ToString())], [], bos: 0, eos: 1);
+        builder.AddTokenizer(tokens, [], bos, eos, types);
 
-        builder.AddTensor("token_embd.weight", TensorF16, [Embedding, Vocabulary], Halves(random, Embedding * Vocabulary));
+        builder.AddTensor("token_embd.weight", TensorF16, [Embedding, (ulong)vocabulary], Halves(random, Embedding * vocabulary));
         for (int b = 0; b < blocks; b++)
         {
             string p = $"blk.{b}.";

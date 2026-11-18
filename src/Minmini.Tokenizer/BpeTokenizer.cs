@@ -189,26 +189,35 @@ public sealed class BpeTokenizer : ITokenizer
         var bytes = new List<byte>(tokens.Length * 4);
         foreach (int id in tokens)
         {
-            if ((uint)id >= (uint)_tokens.Length)
-            {
-                throw new ArgumentOutOfRangeException(nameof(tokens), id, $"Token IDs run from 0 to {_tokens.Length - 1}.");
-            }
-
-            if (_special[id])
-            {
-                bytes.AddRange(Encoding.UTF8.GetBytes(_tokens[id]));
-                continue;
-            }
-
-            foreach (char c in _tokens[id])
-            {
-                // Every character was checked against the alphabet when the tokenizer was built.
-                ByteLevel.TryToByte(c, out byte b);
-                bytes.Add(b);
-            }
+            AppendBytes(id, bytes);
         }
 
         return Encoding.UTF8.GetString([.. bytes]);
+    }
+
+    /// <inheritdoc />
+    public TokenStreamDecoder CreateStreamDecoder() => new(this);
+
+    /// <summary>Appends the bytes a token stands for: its text for control tokens, else its byte-level bytes.</summary>
+    internal void AppendBytes(int id, List<byte> bytes)
+    {
+        if ((uint)id >= (uint)_tokens.Length)
+        {
+            throw new ArgumentOutOfRangeException(nameof(id), id, $"Token IDs run from 0 to {_tokens.Length - 1}.");
+        }
+
+        if (_special[id])
+        {
+            bytes.AddRange(Encoding.UTF8.GetBytes(_tokens[id]));
+            return;
+        }
+
+        foreach (char c in _tokens[id])
+        {
+            // Every character was checked against the alphabet when the tokenizer was built.
+            ByteLevel.TryToByte(c, out byte b);
+            bytes.Add(b);
+        }
     }
 
     private static PreTokenizer ResolvePreTokenizer(string? fileName, PreTokenizer? manifest)

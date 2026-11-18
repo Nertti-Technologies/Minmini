@@ -6,6 +6,9 @@ public static class GenerationErrorCodes
     /// <summary>A sampling option is outside its allowed range.</summary>
     public const string InvalidOptions = "MN4001";
 
+    /// <summary>The prompt, or prompt and reply together, does not fit in the context length.</summary>
+    public const string ContextFull = "MN4002";
+
     /// <summary>The model produced a logit that is not a finite number.</summary>
     public const string NonFiniteLogits = "MN4003";
 }

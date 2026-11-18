@@ -1,0 +1,31 @@
+namespace Minmini.Core;
+
+/// <summary>Options for loading a model.</summary>
+public sealed record ModelOptions
+{
+    /// <summary>Longest conversation, prompt and reply together, in tokens; null means the model's context length.</summary>
+    public int? ContextTokens { get; init; }
+}
+
+/// <summary>Options for one generation.</summary>
+public sealed record GenerationOptions
+{
+    /// <summary>How each token is chosen.</summary>
+    public SamplingOptions Sampling { get; init; } = new();
+
+    /// <summary>Most tokens to generate, at least 1.</summary>
+    public int MaxTokens { get; init; } = 512;
+}
+
+/// <summary>What was loaded.</summary>
+/// <param name="Name">Model name from the manifest.</param>
+/// <param name="Kernel">Ternary kernel in use.</param>
+/// <param name="ContextTokens">Longest conversation, in tokens, for this load.</param>
+/// <param name="VocabularySize">Number of token IDs.</param>
+public sealed record ModelInfo(string Name, string Kernel, int ContextTokens, int VocabularySize);
+
+/// <summary>One generated token and the text it completes.</summary>
+/// <param name="Id">Token ID.</param>
+/// <param name="Text">The characters this token completes; empty while a character spans several tokens. When a
+/// reply ends inside a character, one last item repeats the previous ID with U+FFFD as its text.</param>
+public readonly record struct GeneratedToken(int Id, string Text);

@@ -25,4 +25,7 @@ public interface ITokenizer
     /// </summary>
     /// <exception cref="ArgumentOutOfRangeException">An ID is outside the vocabulary.</exception>
     string Decode(ReadOnlySpan<int> tokens);
+
+    /// <summary>Creates a decoder that turns a stream of token IDs into text as whole characters.</summary>
+    TokenStreamDecoder CreateStreamDecoder();
 }

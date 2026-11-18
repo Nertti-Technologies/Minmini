@@ -40,7 +40,7 @@ internal sealed class BitNetWeights
 
     public float[] OutputNorm { get; }
 
-    public static BitNetWeights Load(IModelFile model)
+    public static BitNetWeights Load(IModelFile model, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(model);
         BitNetHyperparameters p = model.Hyperparameters;
@@ -52,6 +52,7 @@ internal sealed class BitNetWeights
         var blocks = new BitNetBlock[p.BlockCount];
         for (int b = 0; b < blocks.Length; b++)
         {
+            cancellationToken.ThrowIfCancellationRequested();
             string prefix = $"blk.{b}.";
             blocks[b] = new BitNetBlock(
                 Floats(model, prefix + "attn_norm.weight"),

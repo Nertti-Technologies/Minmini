@@ -141,3 +141,48 @@ public sealed class BpeTokenizerTests
         Assert.Equal(TokenizerErrorCodes.Vocabulary, Assert.Throws<TokenizerException>(() => BpeTokenizer.Create(metadata, PreTokenizer.Llama3)).Code);
     }
 }
+
+public sealed class TokenStreamDecoderTests
+{
+    private static readonly BpeTokenizer s_tokenizer = BpeTokenizer.Create(
+        new TokenizerMetadata(
+            "gpt2",
+            null,
+            [.. Enumerable.Range(0, 256).Select(b => ByteLevel.ToChar((byte)b).ToString()), "<|eot_id|>"],
+            [.. Enumerable.Repeat(TokenType.Normal, 256), TokenType.Control],
+            [],
+            0,
+            1,
+            true,
+            null),
+        PreTokenizer.Llama3);
+
+    [Fact]
+    public void A_character_split_across_tokens_appears_once_complete()
+    {
+        TokenStreamDecoder decoder = s_tokenizer.CreateStreamDecoder();
+        int[] bytes = [.. "😀"u8.ToArray().Select(b => (int)b)];
+        Assert.Equal(["", "", "", "😀"], bytes.Select(decoder.Append).ToArray());
+        Assert.Equal("", decoder.Flush());
+    }
+
+    [Fact]
+    public void Streamed_text_equals_decoded_text()
+    {
+        TokenStreamDecoder decoder = s_tokenizer.CreateStreamDecoder();
+        IReadOnlyList<int> ids = s_tokenizer.Encode("héllo 中文 😀 end");
+        Assert.Equal("héllo 中文 😀 end", string.Concat(ids.Select(decoder.Append)) + decoder.Flush());
+    }
+
+    [Fact]
+    public void An_unfinished_character_flushes_as_the_replacement_character()
+    {
+        TokenStreamDecoder decoder = s_tokenizer.CreateStreamDecoder();
+        Assert.Equal("a", decoder.Append('a') + decoder.Append(0xE4));
+        Assert.Equal("�", decoder.Flush());
+    }
+
+    [Fact]
+    public void Control_tokens_stream_as_their_text() =>
+        Assert.Equal("<|eot_id|>", s_tokenizer.CreateStreamDecoder().Append(256));
+}
