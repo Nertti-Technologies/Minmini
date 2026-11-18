@@ -31,4 +31,7 @@ public static class ModelFileErrorCodes
 
     /// <summary>The file could not be opened or read.</summary>
     public const string Io = "MN1009";
+
+    /// <summary>Tensor data holds a value its format does not allow, such as an invalid ternary code or scale.</summary>
+    public const string TensorData = "MN1010";
 }

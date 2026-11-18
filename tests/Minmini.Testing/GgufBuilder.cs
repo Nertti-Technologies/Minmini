@@ -26,13 +26,32 @@ public sealed class GgufBuilder
     public const uint TypeInt64 = 11;
     public const uint TypeFloat64 = 12;
 
+    public const uint TensorF32 = 0;
+    public const uint TensorF16 = 1;
+    public const uint TensorI2S = 36;
+
     private readonly List<Action<BinaryWriter>> _entries = [];
+    private readonly List<Tensor> _tensors = [];
 
     public uint Magic { get; set; } = GgufMagic;
 
     public uint Version { get; set; } = 3;
 
-    public ulong TensorCount { get; set; }
+    /// <summary>Written as the tensor count. Defaults to the number of added tensors.</summary>
+    public ulong? TensorCountOverride { get; set; }
+
+    /// <summary>Alignment of tensor data. Matches the format default unless a test changes it.</summary>
+    public uint Alignment { get; set; } = 32;
+
+    /// <summary>Bytes appended after the last tensor.</summary>
+    public int TrailingBytes { get; set; }
+
+    /// <summary>Kept for header-only tests: same as <see cref="TensorCountOverride"/>.</summary>
+    public ulong TensorCount
+    {
+        get => TensorCountOverride ?? (ulong)_tensors.Count;
+        set => TensorCountOverride = value;
+    }
 
     /// <summary>When set, written instead of the real number of metadata entries.</summary>
     public ulong? MetadataCountOverride { get; set; }
@@ -115,6 +134,37 @@ public sealed class GgufBuilder
         return this;
     }
 
+    /// <summary>Adds a tensor; its offset is assigned in order with alignment padding unless overridden.</summary>
+    public GgufBuilder AddTensor(string name, uint type, ulong[] shape, byte[] data, ulong? offsetOverride = null)
+    {
+        _tensors.Add(new Tensor(name, type, shape, data, offsetOverride));
+        return this;
+    }
+
+    /// <summary>Changes one property of an added tensor (for tests of malformed directories).</summary>
+    public GgufBuilder WithTensor(string name, Func<Tensor, Tensor> change)
+    {
+        int index = _tensors.FindIndex(t => t.Name == name);
+        if (index < 0)
+        {
+            throw new ArgumentException($"No tensor named {name}.", nameof(name));
+        }
+
+        _tensors[index] = change(_tensors[index]);
+        return this;
+    }
+
+    /// <summary>Removes a tensor.</summary>
+    public GgufBuilder WithoutTensor(string name)
+    {
+        if (_tensors.RemoveAll(t => t.Name == name) == 0)
+        {
+            throw new ArgumentException($"No tensor named {name}.", nameof(name));
+        }
+
+        return this;
+    }
+
     public byte[] Build()
     {
         using var stream = new MemoryStream();
@@ -128,9 +178,136 @@ public sealed class GgufBuilder
             {
                 entry(writer);
             }
+
+            ulong next = 0;
+            var offsets = new List<ulong>();
+            foreach (Tensor tensor in _tensors)
+            {
+                ulong offset = tensor.OffsetOverride ?? next;
+                offsets.Add(offset);
+                next = AlignUp(offset + (ulong)tensor.Data.Length, Alignment);
+                WriteString(writer, tensor.Name);
+                writer.Write((uint)tensor.Shape.Length);
+                foreach (ulong dimension in tensor.Shape)
+                {
+                    writer.Write(dimension);
+                }
+
+                writer.Write(tensor.Type);
+                writer.Write(offset);
+            }
+
+            writer.Flush();
+            long dataStart = (long)AlignUp((ulong)stream.Length, Alignment);
+            for (int i = 0; i < _tensors.Count; i++)
+            {
+                // Offsets far outside any real file test the bounds checks; their data is not written.
+                if (offsets[i] > int.MaxValue)
+                {
+                    continue;
+                }
+
+                long position = dataStart + (long)offsets[i];
+                if (stream.Length < position)
+                {
+                    stream.SetLength(position);
+                }
+
+                stream.Position = position;
+                stream.Write(_tensors[i].Data);
+            }
+
+            stream.Position = stream.Length;
+            stream.Write(new byte[TrailingBytes]);
         }
 
         return stream.ToArray();
+    }
+
+    /// <summary>
+    /// A complete, valid BitNet b1.58 file with small dimensions and seeded random weights: vocabulary 8, embedding
+    /// 128 (one I2_S block per row), two query heads and one key-value head of width 64, feed-forward 256.
+    /// </summary>
+    public static GgufBuilder TinyBitNet(int blocks = 2, int seed = 1)
+    {
+        const int Vocabulary = 8, Embedding = 128, Heads = 2, KvHeads = 1, FeedForward = 256;
+        const int KvWidth = Embedding / Heads * KvHeads;
+        var random = new Random(seed);
+        GgufBuilder builder = new GgufBuilder()
+            .AddString("general.architecture", "bitnet-b1.58")
+            .AddUInt32("bitnet-b1.58.vocab_size", Vocabulary)
+            .AddUInt32("bitnet-b1.58.context_length", 16)
+            .AddUInt32("bitnet-b1.58.embedding_length", Embedding)
+            .AddUInt32("bitnet-b1.58.block_count", (uint)blocks)
+            .AddUInt32("bitnet-b1.58.feed_forward_length", FeedForward)
+            .AddUInt32("bitnet-b1.58.rope.dimension_count", Embedding / Heads)
+            .AddFloat32("bitnet-b1.58.rope.freq_base", 10_000f)
+            .AddUInt32("bitnet-b1.58.attention.head_count", Heads)
+            .AddUInt32("bitnet-b1.58.attention.head_count_kv", KvHeads)
+            .AddFloat32("bitnet-b1.58.attention.layer_norm_rms_epsilon", 1e-5f);
+
+        builder.AddTensor("token_embd.weight", TensorF16, [Embedding, Vocabulary], Bytes(random, Embedding * Vocabulary * 2));
+        for (int b = 0; b < blocks; b++)
+        {
+            string p = $"blk.{b}.";
+            builder
+                .AddTensor(p + "attn_q.weight", TensorI2S, [Embedding, Embedding], RandomI2S(random, Embedding, Embedding))
+                .AddTensor(p + "attn_k.weight", TensorI2S, [Embedding, KvWidth], RandomI2S(random, Embedding, KvWidth))
+                .AddTensor(p + "attn_v.weight", TensorI2S, [Embedding, KvWidth], RandomI2S(random, Embedding, KvWidth))
+                .AddTensor(p + "attn_output.weight", TensorI2S, [Embedding, Embedding], RandomI2S(random, Embedding, Embedding))
+                .AddTensor(p + "ffn_gate.weight", TensorI2S, [Embedding, FeedForward], RandomI2S(random, Embedding, FeedForward))
+                .AddTensor(p + "ffn_up.weight", TensorI2S, [Embedding, FeedForward], RandomI2S(random, Embedding, FeedForward))
+                .AddTensor(p + "ffn_down.weight", TensorI2S, [FeedForward, Embedding], RandomI2S(random, FeedForward, Embedding))
+                .AddTensor(p + "attn_norm.weight", TensorF32, [Embedding], Bytes(random, Embedding * 4))
+                .AddTensor(p + "attn_sub_norm.weight", TensorF32, [Embedding], Bytes(random, Embedding * 4))
+                .AddTensor(p + "ffn_norm.weight", TensorF32, [Embedding], Bytes(random, Embedding * 4))
+                .AddTensor(p + "ffn_sub_norm.weight", TensorF32, [FeedForward], Bytes(random, FeedForward * 4));
+        }
+
+        return builder.AddTensor("output_norm.weight", TensorF32, [Embedding], Bytes(random, Embedding * 4));
+    }
+
+    /// <summary>
+    /// Packs ternary digits (-1, 0, +1), row by row, into I2_S bytes with the scale in the trailing block. Written
+    /// from the format description, independently of the library, so tests compare two implementations.
+    /// </summary>
+    public static byte[] PackI2S(sbyte[] digits, int rowLength, float scale)
+    {
+        ArgumentNullException.ThrowIfNull(digits);
+        byte[] bytes = new byte[(digits.Length / 4) + 32];
+        for (int i = 0; i < digits.Length; i++)
+        {
+            int row = i / rowLength, column = i % rowLength;
+            int block = column / 128, j = column % 128;
+            int index = (row * rowLength / 4) + (block * 32) + (j % 32);
+            bytes[index] |= (byte)((digits[i] + 1) << (6 - (2 * (j / 32))));
+        }
+
+        System.Buffers.Binary.BinaryPrimitives.WriteSingleLittleEndian(bytes.AsSpan(digits.Length / 4), scale);
+        return bytes;
+    }
+
+    private static byte[] RandomI2S(Random random, int rowLength, int rows)
+    {
+        sbyte[] digits = new sbyte[rowLength * rows];
+        for (int i = 0; i < digits.Length; i++)
+        {
+            digits[i] = (sbyte)(random.Next(3) - 1);
+        }
+
+        return PackI2S(digits, rowLength, 0.5f + random.NextSingle());
+    }
+
+    /// <summary>A tensor as the builder will write it.</summary>
+    public sealed record Tensor(string Name, uint Type, ulong[] Shape, byte[] Data, ulong? OffsetOverride);
+
+    private static ulong AlignUp(ulong value, uint alignment) => (value + alignment - 1) / alignment * alignment;
+
+    private static byte[] Bytes(Random random, int count)
+    {
+        byte[] bytes = new byte[count];
+        random.NextBytes(bytes);
+        return bytes;
     }
 
     /// <summary>Writes a GGUF string: a uint64 byte length, then UTF-8 bytes.</summary>

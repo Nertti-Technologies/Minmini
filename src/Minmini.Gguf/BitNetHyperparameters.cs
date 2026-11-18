@@ -4,7 +4,17 @@ namespace Minmini.Gguf;
 /// The model dimensions of a BitNet b1.58 file, read from its metadata and checked for consistency, so later code
 /// can size buffers and shapes from them without re-checking.
 /// </summary>
-internal sealed record BitNetHyperparameters(
+/// <param name="VocabularySize">Number of tokens.</param>
+/// <param name="ContextLength">Longest sequence the model was trained for, in tokens.</param>
+/// <param name="EmbeddingLength">Width of the hidden state.</param>
+/// <param name="BlockCount">Number of transformer blocks.</param>
+/// <param name="FeedForwardLength">Width of the feed-forward layer.</param>
+/// <param name="HeadCount">Attention query heads.</param>
+/// <param name="KeyValueHeadCount">Attention key and value heads (grouped-query attention).</param>
+/// <param name="RopeDimensionCount">Dimensions of each head that rotary positions apply to.</param>
+/// <param name="RopeFrequencyBase">Base of the rotary position frequencies.</param>
+/// <param name="RmsNormEpsilon">Epsilon of the RMS normalisation.</param>
+public sealed record BitNetHyperparameters(
     int VocabularySize,
     int ContextLength,
     int EmbeddingLength,
@@ -16,6 +26,7 @@ internal sealed record BitNetHyperparameters(
     float RopeFrequencyBase,
     float RmsNormEpsilon)
 {
+    /// <summary>The <c>general.architecture</c> value of a supported file.</summary>
     public const string Architecture = "bitnet-b1.58";
 
     private const string ArchitectureKey = "general.architecture";
@@ -32,7 +43,7 @@ internal sealed record BitNetHyperparameters(
     private const uint MaxHeadCount = 1 << 10;
 
     /// <summary>Reads and validates the hyperparameters; throws MN1008 for another architecture, MN1007 otherwise.</summary>
-    public static BitNetHyperparameters FromMetadata(GgufMetadata metadata)
+    internal static BitNetHyperparameters FromMetadata(GgufMetadata metadata)
     {
         ArgumentNullException.ThrowIfNull(metadata);
 
