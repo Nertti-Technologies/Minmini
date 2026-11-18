@@ -307,7 +307,7 @@ internal sealed class CommandLine(Func<ModelSource, ModelOptions, CancellationTo
         return Success;
     }
 
-    /// <summary>Shortest measured run: long against timer resolution and thread hand-offs. An estimate.</summary>
+    /// <summary>Target length of a measured run: long against timer resolution and thread hand-offs. An estimate.</summary>
     private static readonly TimeSpan KernelRunLength = TimeSpan.FromMilliseconds(100);
 
     private static string KernelBenchReport(IReadOnlyList<string> args, int warmup, int runs, List<KernelBenchmark.Timing> timings)
@@ -319,7 +319,7 @@ internal sealed class CommandLine(Func<ModelSource, ModelOptions, CancellationTo
         Line($"cpu features {KernelBenchmark.Features}");
         Line($"command      minmini {string.Join(' ', args)}");
         Line($"method       ns per matrix-vector product; synthetic ternary weights and int8 activations (fixed seed) in the official model's shapes; rows split across threads as in generation");
-        Line($"runs         {runs} measured of at least {KernelRunLength.TotalMilliseconds:0} ms each, {warmup} warm-up discarded; output checked equal to the scalar kernel on one thread");
+        Line($"runs         {runs} measured of about {KernelRunLength.TotalMilliseconds:0} ms each, {warmup} warm-up discarded; output checked equal to the scalar kernel on one thread");
         Line($"{"kernel",-10}{"shape",-11}{"rows x inputs",15}{"threads",8}{"median ns",13}{"min",13}{"max",13}{"spread",8}{"weights/ns",12}");
         foreach (KernelBenchmark.Timing t in timings)
         {

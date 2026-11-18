@@ -19,6 +19,9 @@ public sealed class SimdTernaryKernelTests
         KernelSelector.Candidate candidate = KernelSelector.Candidates.Single(c => c.Name == name);
         if (!candidate.Supports(CpuFeatures.Detect()))
         {
+            // CI names the kernels each runner must run, so a runner losing a feature fails instead of skipping.
+            string[] required = (Environment.GetEnvironmentVariable("MINMINI_REQUIRED_KERNELS") ?? "").Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+            Assert.False(required.Contains(name), $"This runner must run the {name} kernel, but its CPU reports {CpuFeatures.Detect()}.");
             Assert.Skip($"This CPU ({CpuFeatures.Detect()}) cannot run the {name} kernel.");
         }
 
@@ -90,6 +93,14 @@ public sealed class SimdTernaryKernelTests
         foreach (sbyte value in new sbyte[] { -128, 127, -1, 0 })
         {
             AssertEqualsScalar(kernel, packed, [.. Enumerable.Repeat(value, Length)], 4);
+        }
+
+        // Code 3 cannot occur in a validated model (MN1010 at load), but the kernels still agree with scalar on it,
+        // which reaches the largest bounds the AVX2 remarks state (P3 code review C-3).
+        byte[] invalid = [.. Enumerable.Repeat((byte)0xFF, Length / 4)];
+        foreach (sbyte value in new sbyte[] { -128, 127 })
+        {
+            AssertEqualsScalar(kernel, invalid, [.. Enumerable.Repeat(value, Length)], 1);
         }
 
         sbyte[] alternating = [.. Enumerable.Range(0, Length).Select(i => (sbyte)(i % 2 == 0 ? -128 : 127))];

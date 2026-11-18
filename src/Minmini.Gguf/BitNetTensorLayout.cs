@@ -63,6 +63,8 @@ internal static class BitNetTensorLayout
             tensors[block + "attn_sub_norm.weight"] = (TensorType.F32, [e]);
             tensors[block + "ffn_norm.weight"] = (TensorType.F32, [e]);
             tensors[block + "ffn_sub_norm.weight"] = (TensorType.F32, [ff]);
+            // Query, key and value share their input length e, and gate and up share e: the forward pass quantizes each
+            // shared input once for the products that read it (P1-R3f, ForwardPass.Linear), and checks it at run time.
             tensors[block + "attn_q.weight"] = (TensorType.I2S, [e, e]);
             tensors[block + "attn_k.weight"] = (TensorType.I2S, [e, kv]);
             tensors[block + "attn_v.weight"] = (TensorType.I2S, [e, kv]);

@@ -64,12 +64,15 @@ jobs:
       # start one by hand before each gate. The two lists differ only by the macOS entry.
       matrix:
         include: ${{ fromJSON(github.event_name == 'workflow_dispatch'
-          && '[{"name":"Windows x64","os":"windows-2025"},{"name":"Linux x64","os":"ubuntu-24.04"},{"name":"Linux ARM64","os":"ubuntu-24.04-arm"},{"name":"macOS ARM64","os":"macos-15"}]'
-          || '[{"name":"Windows x64","os":"windows-2025"},{"name":"Linux x64","os":"ubuntu-24.04"},{"name":"Linux ARM64","os":"ubuntu-24.04-arm"}]') }}
+          && '[{"name":"Windows x64","os":"windows-2025","kernels":"avx2"},{"name":"Linux x64","os":"ubuntu-24.04","kernels":"avx2"},{"name":"Linux ARM64","os":"ubuntu-24.04-arm","kernels":"neon-dot,neon"},{"name":"macOS ARM64","os":"macos-15","kernels":"neon-dot,neon"}]'
+          || '[{"name":"Windows x64","os":"windows-2025","kernels":"avx2"},{"name":"Linux x64","os":"ubuntu-24.04","kernels":"avx2"},{"name":"Linux ARM64","os":"ubuntu-24.04-arm","kernels":"neon-dot,neon"}]') }}
 
     env:
       DOTNET_NOLOGO: true
       DOTNET_CLI_TELEMETRY_OPTOUT: true
+      # SIMD kernels this runner must run: their equality tests fail rather than skip if the CPU lacks them
+      # (SimdTernaryKernelTests, P3 code review C-2).
+      MINMINI_REQUIRED_KERNELS: ${{ matrix.kernels }}
 
     steps:
       # Actions are pinned to full commit SHAs; the tag is noted beside each.

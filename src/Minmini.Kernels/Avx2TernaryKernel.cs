@@ -37,7 +37,7 @@ internal sealed class Avx2TernaryKernel : ITernaryKernel
         int rowBytes = activations.Length / 4;
         ref byte packed = ref MemoryMarshal.GetReference(packedRows);
         ref sbyte x = ref MemoryMarshal.GetReference(activations);
-        int activationSum = Sum(ref x, activations.Length);
+        int activationSum = Sum(activations);
         for (int r = 0; r < output.Length; r++)
         {
             output[r] = unchecked(CodeDot(ref Unsafe.Add(ref packed, (nint)r * rowBytes), ref x, rowBytes) - activationSum);
@@ -45,8 +45,9 @@ internal sealed class Avx2TernaryKernel : ITernaryKernel
     }
 
     // sum(code * x) over one row, modulo 2^32.
-    // Fully optimised from the first call: generation and benchmarks spend nearly all their time here, and the
-    // quick first compilation would make early tokens and the first timed runs slow.
+    // Compiled fully optimised at once rather than through tiering: nearly all generation time is spent here. In one
+    // 3-run smoke bench on the M3 Max (19 Nov, not an ADR-003 result) the first shape timed ran about four times
+    // slower without it. It also gives up dynamic PGO for this method; the ADR-003 runs decide whether to keep it.
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
     private static int CodeDot(ref byte row, ref sbyte x, int rowBytes)
     {
@@ -71,12 +72,12 @@ internal sealed class Avx2TernaryKernel : ITernaryKernel
     }
 
     // At most 128 * MaxRowLength in size: exact in 32 bits.
-    private static int Sum(ref sbyte x, int length)
+    private static int Sum(ReadOnlySpan<sbyte> x)
     {
         int sum = 0;
-        for (int i = 0; i < length; i++)
+        foreach (sbyte value in x)
         {
-            sum += Unsafe.Add(ref x, i);
+            sum += value;
         }
 
         return sum;

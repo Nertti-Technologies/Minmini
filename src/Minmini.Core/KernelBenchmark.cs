@@ -40,10 +40,15 @@ internal static class KernelBenchmark
     /// Times one kernel on one shape: <paramref name="warmup"/> discarded runs, then <paramref name="runs"/> runs of at
     /// least <paramref name="runLength"/> each, repeating the product enough times to fill it.
     /// </summary>
-    public static Timing Measure(string kernel, Shape shape, int threads, int warmup, int runs, TimeSpan runLength, CancellationToken cancellationToken)
+    public static Timing Measure(string kernel, Shape shape, int threads, int warmup, int runs, TimeSpan runLength, CancellationToken cancellationToken) =>
+        Measure(Supported().First(c => c.Name == kernel).Create(), shape, threads, warmup, runs, runLength, cancellationToken);
+
+    /// <summary>As above, for a given kernel instance; tests pass one that is wrong on purpose.</summary>
+    internal static Timing Measure(ITernaryKernel chosen, Shape shape, int threads, int warmup, int runs, TimeSpan runLength, CancellationToken cancellationToken)
     {
+        ArgumentNullException.ThrowIfNull(chosen);
         ArgumentNullException.ThrowIfNull(shape);
-        ITernaryKernel chosen = Supported().First(c => c.Name == kernel).Create();
+        string kernel = chosen.Name;
         (byte[] packed, sbyte[] activations) = Data(shape);
         int[] expected = new int[shape.Rows];
         new ScalarTernaryKernel().MultiplyRows(packed, activations, expected);
@@ -54,11 +59,27 @@ internal static class KernelBenchmark
         workers.Run(job, shape.Rows);
         bool matches = output.AsSpan().SequenceEqual(expected);
 
-        // Products per run: enough to fill the run length, from the time of one product.
-        long one = Stopwatch.GetTimestamp();
-        workers.Run(job, shape.Rows);
-        double oneSeconds = Math.Max(Stopwatch.GetElapsedTime(one).TotalSeconds, 1e-7);
-        int products = (int)Math.Clamp(Math.Ceiling(runLength.TotalSeconds / oneSeconds), 1, 1_000_000);
+        // Products per run: grown until one batch takes at least the run length, then 10% more, so measured runs
+        // are about the run length even when one product times unevenly (P3 code review C-1).
+        int products = 1;
+        while (true)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            long batch = Stopwatch.GetTimestamp();
+            for (int i = 0; i < products; i++)
+            {
+                workers.Run(job, shape.Rows);
+            }
+
+            double seconds = Stopwatch.GetElapsedTime(batch).TotalSeconds;
+            if (seconds >= runLength.TotalSeconds || products >= MaxProducts)
+            {
+                products = (int)Math.Min(MaxProducts, Math.Ceiling(products * 1.1));
+                break;
+            }
+
+            products = (int)Math.Min(MaxProducts, Math.Ceiling(products * Math.Max(2, 1.1 * runLength.TotalSeconds / Math.Max(seconds, 1e-9))));
+        }
 
         var nanoseconds = new List<double>(runs);
         for (int run = 0; run < warmup + runs; run++)
@@ -80,6 +101,9 @@ internal static class KernelBenchmark
         matches &= output.AsSpan().SequenceEqual(expected);
         return new Timing(kernel, shape, threads, nanoseconds, matches);
     }
+
+    // A cap so a product timed at nearly zero cannot make a run endless.
+    private const int MaxProducts = 1_000_000;
 
     private static IEnumerable<KernelSelector.Candidate> Supported()
     {

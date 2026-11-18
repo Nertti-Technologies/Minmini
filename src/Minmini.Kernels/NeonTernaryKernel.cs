@@ -26,8 +26,11 @@ namespace Minmini.Kernels;
 /// </remarks>
 internal sealed class NeonTernaryKernel(bool dotProduct) : ITernaryKernel
 {
+    // Readonly: one instance serves every thread of a model (ITernaryKernel).
+    private readonly bool _dotProduct = dotProduct;
+
     /// <inheritdoc />
-    public string Name => dotProduct ? "neon-dot" : "neon";
+    public string Name => _dotProduct ? "neon-dot" : "neon";
 
     /// <inheritdoc />
     public void MultiplyRows(ReadOnlySpan<byte> packedRows, ReadOnlySpan<sbyte> activations, Span<int> output)
@@ -39,12 +42,13 @@ internal sealed class NeonTernaryKernel(bool dotProduct) : ITernaryKernel
         for (int r = 0; r < output.Length; r++)
         {
             ref byte row = ref Unsafe.Add(ref packed, (nint)r * rowBytes);
-            output[r] = dotProduct ? RowDot(ref row, ref x, rowBytes) : RowWidening(ref row, ref x, rowBytes);
+            output[r] = _dotProduct ? RowDot(ref row, ref x, rowBytes) : RowWidening(ref row, ref x, rowBytes);
         }
     }
 
-    // Fully optimised from the first call: generation and benchmarks spend nearly all their time here, and the
-    // quick first compilation would make early tokens and the first timed runs slow.
+    // Compiled fully optimised at once rather than through tiering: nearly all generation time is spent here. In one
+    // 3-run smoke bench on the M3 Max (19 Nov, not an ADR-003 result) the first shape timed ran about four times
+    // slower without it. It also gives up dynamic PGO for this method; the ADR-003 runs decide whether to keep it.
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
     private static int RowDot(ref byte row, ref sbyte x, int rowBytes)
     {
@@ -71,8 +75,9 @@ internal sealed class NeonTernaryKernel(bool dotProduct) : ITernaryKernel
 
     // Without SDOT: products widen to 16 bits and are summed per block in 16-bit lanes before widening to 32. Each
     // 16-bit lane takes 16 products of at most 128 in size per block: at most 2,048, far inside a short.
-    // Fully optimised from the first call: generation and benchmarks spend nearly all their time here, and the
-    // quick first compilation would make early tokens and the first timed runs slow.
+    // Compiled fully optimised at once rather than through tiering: nearly all generation time is spent here. In one
+    // 3-run smoke bench on the M3 Max (19 Nov, not an ADR-003 result) the first shape timed ran about four times
+    // slower without it. It also gives up dynamic PGO for this method; the ADR-003 runs decide whether to keep it.
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
     private static int RowWidening(ref byte row, ref sbyte x, int rowBytes)
     {

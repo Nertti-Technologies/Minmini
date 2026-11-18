@@ -30,6 +30,7 @@ internal sealed class ForwardPass
     private float[] _scores;
     private Half[] _probabilities;
     private readonly sbyte[] _quantized;
+    private int _quantizedInputs;
     private readonly int[] _dots;
 
     private readonly RowWorkers _workers;
@@ -264,11 +265,22 @@ internal sealed class ForwardPass
     private void Linear(TernaryLinear weight, float[] input, float[] output) => Linear(weight, Quantize(weight, input), output);
 
     // Quantizes an input into the shared scratch; returns its scale. Products that read the same input reuse it.
-    private float Quantize(TernaryLinear weight, float[] input) => weight.Quantize(input, _quantized);
+    private float Quantize(TernaryLinear weight, float[] input)
+    {
+        _quantizedInputs = weight.Inputs;
+        return weight.Quantize(input, _quantized);
+    }
 
-    // output = W q for the input last quantized, which must have this weight's input length.
+    // output = W q for the input last quantized, which must have this weight's input length. BitNetTensorLayout
+    // guarantees that for the products sharing an input; the check makes a layout change fail loudly rather than read
+    // stale or partial int8 values (P3 code review C-5).
     private void Linear(TernaryLinear weight, float activationScale, float[] output)
     {
+        if (weight.Inputs != _quantizedInputs)
+        {
+            throw new InvalidOperationException($"A product of {weight.Inputs} inputs reused an input quantized for {_quantizedInputs}.");
+        }
+
         _linear.Weight = weight;
         _linear.Output = output;
         _linear.ActivationScale = activationScale;

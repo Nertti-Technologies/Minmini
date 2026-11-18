@@ -222,6 +222,30 @@ public sealed class KernelBenchmarkTests
 
     [Fact]
     public void Scalar_is_always_offered() => Assert.Equal("scalar", KernelBenchmark.Kernels()[^1]);
+
+    // P3 code review C-4: a kernel that differs from scalar is reported, not timed as if valid.
+    private sealed class OffByOneKernel : Minmini.Kernels.ITernaryKernel
+    {
+        private readonly Minmini.Kernels.ScalarTernaryKernel _scalar = new();
+
+        public string Name => "off-by-one";
+
+        public void MultiplyRows(ReadOnlySpan<byte> packedRows, ReadOnlySpan<sbyte> activations, Span<int> output)
+        {
+            _scalar.MultiplyRows(packedRows, activations, output);
+            output[^1]++;
+        }
+    }
+
+    [Theory]
+    [InlineData(1)]
+    [InlineData(3)]
+    public void A_kernel_that_differs_from_scalar_is_reported(int threads)
+    {
+        KernelBenchmark.Timing timing = KernelBenchmark.Measure(new OffByOneKernel(), new KernelBenchmark.Shape("test", 300, 256), threads, warmup: 0, runs: 1, TimeSpan.FromMilliseconds(1), TestContext.Current.CancellationToken);
+        Assert.False(timing.MatchesScalar);
+        Assert.Equal("off-by-one", timing.Kernel);
+    }
 }
 
 /// <summary>
