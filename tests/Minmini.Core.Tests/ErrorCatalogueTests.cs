@@ -101,3 +101,24 @@ public sealed partial class ErrorCatalogueTests
     [GeneratedRegex("^MN[1-9][0-9]{3}$")]
     private static partial Regex CodePattern();
 }
+
+/// <summary>P1-R3a: records whose constructors check nothing are outputs only, never trusted inputs.</summary>
+public sealed class PublicRecordContractTests
+{
+    [Fact]
+    public void No_public_api_takes_hyperparameters_as_input()
+    {
+        Type hyperparameters = typeof(BitNetHyperparameters);
+        Assembly[] assemblies = [typeof(IModelFile).Assembly, typeof(ITokenizer).Assembly, typeof(TernaryModel).Assembly];
+        string[] takers =
+        [
+            .. from type in assemblies.SelectMany(a => a.GetExportedTypes())
+               where type != hyperparameters
+               from method in type.GetMethods(BindingFlags.Public | BindingFlags.Instance | BindingFlags.Static | BindingFlags.DeclaredOnly).Cast<MethodBase>()
+                   .Concat(type.GetConstructors())
+               where method.GetParameters().Any(p => p.ParameterType == hyperparameters)
+               select $"{type.Name}.{method.Name}",
+        ];
+        Assert.Empty(takers);
+    }
+}

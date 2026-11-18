@@ -38,6 +38,10 @@ public enum TokenType
 /// <param name="EndOfSequenceId">ID of the end-of-sequence token.</param>
 /// <param name="AddBeginOfSequence">Whether prompts start with the begin-of-sequence token, or null when unstated.</param>
 /// <param name="ChatTemplate">The chat template text, or null when the file has none.</param>
+/// <remarks>
+/// The constructor checks nothing. A tokenizer built from an instance checks everything it relies on, so a
+/// hand-built instance is refused with an MN2xxx code rather than trusted.
+/// </remarks>
 public sealed record TokenizerMetadata(
     string Model,
     string? PreTokenizer,

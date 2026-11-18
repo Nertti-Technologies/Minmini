@@ -24,6 +24,10 @@ public enum TensorType
 /// <param name="ElementCount">Product of the dimensions.</param>
 /// <param name="FileOffset">Byte offset of the tensor's data from the start of the file.</param>
 /// <param name="ByteLength">Size of the tensor's data in bytes.</param>
+/// <remarks>
+/// Only instances from <see cref="IModelFile.Tensors"/> describe a validated file. The constructor checks nothing;
+/// <see cref="IModelFile.CopyTensor"/> refuses any tensor that is not equal to one of the file's own.
+/// </remarks>
 public sealed record TensorInfo(string Name, TensorType Type, IReadOnlyList<long> Shape, long ElementCount, long FileOffset, long ByteLength)
 {
     /// <summary>Bytes a tensor of this type and element count occupies.</summary>

@@ -145,3 +145,28 @@ public sealed class SpecialFileTests
     public void A_directory_is_an_io_error() =>
         Assert.Equal(ModelFileErrorCodes.Io, Assert.Throws<ModelFileException>(() => ModelFile.Open(Path.GetTempPath())).Code);
 }
+
+public sealed class ForgedRecordTests
+{
+    [Fact]
+    public void A_tensor_description_that_is_not_the_files_own_is_refused()
+    {
+        string path = Path.Combine(Path.GetTempPath(), $"minmini-{Guid.NewGuid():N}.gguf");
+        File.WriteAllBytes(path, GgufBuilder.TinyBitNet().Build());
+        try
+        {
+            using IModelFile model = ModelFile.Open(path);
+            TensorInfo own = model.GetTensor("output_norm.weight");
+            byte[] buffer = new byte[own.ByteLength];
+
+            // Same name and size, pointing elsewhere in the file: a hand-built description is not trusted.
+            TensorInfo forged = own with { FileOffset = own.FileOffset - 64 };
+            Assert.Throws<ArgumentException>(() => model.CopyTensor(forged, buffer));
+            model.CopyTensor(own with { }, buffer);
+        }
+        finally
+        {
+            File.Delete(path);
+        }
+    }
+}
