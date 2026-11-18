@@ -5,4 +5,7 @@
     <ProjectReference Include="..\Minmini.Tokenizer\Minmini.Tokenizer.csproj" />
     <ProjectReference Include="..\Minmini.Kernels\Minmini.Kernels.csproj" />
   </ItemGroup>
+  <ItemGroup>
+    <InternalsVisibleTo Include="Minmini.Core.Tests" />
+  </ItemGroup>
 </Project>

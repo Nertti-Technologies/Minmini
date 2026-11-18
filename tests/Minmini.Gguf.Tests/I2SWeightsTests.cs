@@ -84,4 +84,18 @@ public sealed class I2SWeightsTests
     [Fact]
     public void Packed_length_must_match_the_row() =>
         Assert.Throws<ArgumentException>(() => I2SWeights.UnpackRow(new byte[31], new sbyte[128], "t"));
+
+    [Theory]
+    [InlineData(0b11_00_00_00)]
+    [InlineData(0b00_11_00_00)]
+    [InlineData(0b00_00_11_00)]
+    [InlineData(0b00_00_00_11)]
+    public void ValidateCodes_finds_code_3_in_any_position(int b)
+    {
+        byte[] packed = new byte[64];
+        Array.Fill(packed, (byte)0b10_01_00_10);
+        I2SWeights.ValidateCodes(packed, "t");
+        packed[40] = (byte)b;
+        Assert.Equal(ModelFileErrorCodes.TensorData, Assert.Throws<ModelFileException>(() => I2SWeights.ValidateCodes(packed, "t")).Code);
+    }
 }

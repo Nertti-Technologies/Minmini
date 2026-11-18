@@ -226,11 +226,11 @@ public sealed class GgufBuilder
 
     /// <summary>
     /// A complete, valid BitNet b1.58 file with small dimensions and seeded random weights: vocabulary 8, embedding
-    /// 128 (one I2_S block per row), two query heads and one key-value head of width 64, feed-forward 256.
+    /// 128 (one I2_S block per row), four query heads sharing two key-value heads of width 32, feed-forward 256.
     /// </summary>
     public static GgufBuilder TinyBitNet(int blocks = 2, int seed = 1)
     {
-        const int Vocabulary = 8, Embedding = 128, Heads = 2, KvHeads = 1, FeedForward = 256;
+        const int Vocabulary = 8, Embedding = 128, Heads = 4, KvHeads = 2, FeedForward = 256;
         const int KvWidth = Embedding / Heads * KvHeads;
         var random = new Random(seed);
         GgufBuilder builder = new GgufBuilder()
@@ -246,7 +246,7 @@ public sealed class GgufBuilder
             .AddUInt32("bitnet-b1.58.attention.head_count_kv", KvHeads)
             .AddFloat32("bitnet-b1.58.attention.layer_norm_rms_epsilon", 1e-5f);
 
-        builder.AddTensor("token_embd.weight", TensorF16, [Embedding, Vocabulary], Bytes(random, Embedding * Vocabulary * 2));
+        builder.AddTensor("token_embd.weight", TensorF16, [Embedding, Vocabulary], Halves(random, Embedding * Vocabulary));
         for (int b = 0; b < blocks; b++)
         {
             string p = $"blk.{b}.";
@@ -258,13 +258,13 @@ public sealed class GgufBuilder
                 .AddTensor(p + "ffn_gate.weight", TensorI2S, [Embedding, FeedForward], RandomI2S(random, Embedding, FeedForward))
                 .AddTensor(p + "ffn_up.weight", TensorI2S, [Embedding, FeedForward], RandomI2S(random, Embedding, FeedForward))
                 .AddTensor(p + "ffn_down.weight", TensorI2S, [FeedForward, Embedding], RandomI2S(random, FeedForward, Embedding))
-                .AddTensor(p + "attn_norm.weight", TensorF32, [Embedding], Bytes(random, Embedding * 4))
-                .AddTensor(p + "attn_sub_norm.weight", TensorF32, [Embedding], Bytes(random, Embedding * 4))
-                .AddTensor(p + "ffn_norm.weight", TensorF32, [Embedding], Bytes(random, Embedding * 4))
-                .AddTensor(p + "ffn_sub_norm.weight", TensorF32, [FeedForward], Bytes(random, FeedForward * 4));
+                .AddTensor(p + "attn_norm.weight", TensorF32, [Embedding], Norm(random, Embedding))
+                .AddTensor(p + "attn_sub_norm.weight", TensorF32, [Embedding], Norm(random, Embedding))
+                .AddTensor(p + "ffn_norm.weight", TensorF32, [Embedding], Norm(random, Embedding))
+                .AddTensor(p + "ffn_sub_norm.weight", TensorF32, [FeedForward], Norm(random, FeedForward));
         }
 
-        return builder.AddTensor("output_norm.weight", TensorF32, [Embedding], Bytes(random, Embedding * 4));
+        return builder.AddTensor("output_norm.weight", TensorF32, [Embedding], Norm(random, Embedding));
     }
 
     /// <summary>
@@ -303,10 +303,27 @@ public sealed class GgufBuilder
 
     private static ulong AlignUp(ulong value, uint alignment) => (value + alignment - 1) / alignment * alignment;
 
-    private static byte[] Bytes(Random random, int count)
+    // Embedding values uniform in [-1, 1).
+    private static byte[] Halves(Random random, int count)
     {
-        byte[] bytes = new byte[count];
-        random.NextBytes(bytes);
+        byte[] bytes = new byte[count * 2];
+        for (int i = 0; i < count; i++)
+        {
+            System.Buffers.Binary.BinaryPrimitives.WriteHalfLittleEndian(bytes.AsSpan(i * 2), (Half)((random.NextSingle() * 2) - 1));
+        }
+
+        return bytes;
+    }
+
+    // Norm weights near 1, as trained models have them.
+    private static byte[] Norm(Random random, int count)
+    {
+        byte[] bytes = new byte[count * 4];
+        for (int i = 0; i < count; i++)
+        {
+            System.Buffers.Binary.BinaryPrimitives.WriteSingleLittleEndian(bytes.AsSpan(i * 4), 0.5f + random.NextSingle());
+        }
+
         return bytes;
     }
 

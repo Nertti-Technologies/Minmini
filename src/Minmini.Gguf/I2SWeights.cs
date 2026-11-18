@@ -42,6 +42,23 @@ public static class I2SWeights
         return scale;
     }
 
+    /// <summary>Throws MN1010 if any 2-bit code in <paramref name="packed"/> is 3, the one value the format never writes.</summary>
+    /// <param name="packed">Packed weights, without the scale block.</param>
+    /// <param name="name">Tensor name, for the error message.</param>
+    public static void ValidateCodes(ReadOnlySpan<byte> packed, string name)
+    {
+        foreach (byte b in packed)
+        {
+            // A 2-bit field is 3 exactly when both of its bits are set.
+            if ((b & (b >> 1) & 0b0101_0101) != 0)
+            {
+                throw new ModelFileException(
+                    ModelFileErrorCodes.TensorData,
+                    $"tensor '{name}' holds the invalid ternary code 3. The file is corrupt; download it again.");
+            }
+        }
+    }
+
     /// <summary>
     /// Unpacks one row of ternary digits (-1, 0, +1) into <paramref name="destination"/>, whose length is the row
     /// length, a multiple of <see cref="BlockElements"/>. Throws MN1010 on code 3.
