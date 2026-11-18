@@ -150,6 +150,29 @@ public sealed class TernaryModelTests : IDisposable
         Assert.Equal(1, seen);
     }
 
+    // Tokens the worker produced before the cancellation must not reach the caller after it.
+    [Fact]
+    public async Task Cancelling_with_tokens_already_buffered_delivers_no_more()
+    {
+        using TernaryModel model = await Load(cancellationToken: TestContext.Current.CancellationToken);
+        using var cancel = new CancellationTokenSource();
+        var options = new GenerationOptions { Sampling = new SamplingOptions { Seed = 2, Temperature = 1f, TopK = 0, TopP = 1f }, MaxTokens = 40 };
+        IAsyncEnumerator<GeneratedToken> tokens = model.GenerateAsync(s_hello, options, cancel.Token).GetAsyncEnumerator(TestContext.Current.CancellationToken);
+        try
+        {
+            Assert.True(await tokens.MoveNextAsync());
+
+            // The tiny model makes a token in well under a millisecond, so the worker runs ahead and buffers.
+            await Task.Delay(300, TestContext.Current.CancellationToken);
+            await cancel.CancelAsync();
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(async () => await tokens.MoveNextAsync());
+        }
+        finally
+        {
+            await tokens.DisposeAsync();
+        }
+    }
+
     [Fact]
     public async Task Stopping_early_ends_the_worker()
     {

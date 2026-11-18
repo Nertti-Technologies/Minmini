@@ -122,6 +122,8 @@ public sealed class TernaryModel : IDisposable
         {
             await foreach (GeneratedToken token in channel.Reader.ReadAllAsync(cancellationToken).ConfigureAwait(false))
             {
+                // The reader checks the token only when it has to wait; the worker may have buffered tokens ahead.
+                cancellationToken.ThrowIfCancellationRequested();
                 yield return token;
             }
         }
