@@ -9,6 +9,9 @@ public interface IModelFile : IDisposable
     /// <summary>Model dimensions from the file's metadata.</summary>
     BitNetHyperparameters Hyperparameters { get; }
 
+    /// <summary>The vocabulary, merges and tokenizer settings from the file's metadata.</summary>
+    TokenizerMetadata Tokenizer { get; }
+
     /// <summary>Every tensor, in directory order.</summary>
     IReadOnlyList<TensorInfo> Tensors { get; }
 

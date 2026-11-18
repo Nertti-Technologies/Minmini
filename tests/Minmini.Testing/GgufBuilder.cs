@@ -107,6 +107,34 @@ public sealed class GgufBuilder
     });
 
     /// <summary>Adds an entry with the given key and type code, followed by raw value bytes.</summary>
+    /// <summary>
+    /// Adds the tokenizer keys a model file needs: model, tokens, token types (all normal unless given), merges and
+    /// the begin- and end-of-sequence IDs; optionally the pre-tokenizer name.
+    /// </summary>
+    public GgufBuilder AddTokenizer(string[] tokens, string[] merges, uint bos, uint eos, int[]? types = null, string? pre = null, string model = "gpt2")
+    {
+        int[] tokenTypes = types ?? [.. tokens.Select(_ => 1)];
+        AddString("tokenizer.ggml.model", model);
+        if (pre is not null)
+        {
+            AddString("tokenizer.ggml.pre", pre);
+        }
+
+        AddStringArray("tokenizer.ggml.tokens", tokens);
+        Add("tokenizer.ggml.token_type", TypeArray, w =>
+        {
+            w.Write(TypeInt32);
+            w.Write((ulong)tokenTypes.Length);
+            foreach (int t in tokenTypes)
+            {
+                w.Write(t);
+            }
+        });
+        AddStringArray("tokenizer.ggml.merges", merges);
+        AddUInt32("tokenizer.ggml.bos_token_id", bos);
+        return AddUInt32("tokenizer.ggml.eos_token_id", eos);
+    }
+
     public GgufBuilder Add(string key, uint type, Action<BinaryWriter> writeValue) => AddRaw(w =>
     {
         WriteString(w, key);
@@ -245,6 +273,7 @@ public sealed class GgufBuilder
             .AddUInt32("bitnet-b1.58.attention.head_count", Heads)
             .AddUInt32("bitnet-b1.58.attention.head_count_kv", KvHeads)
             .AddFloat32("bitnet-b1.58.attention.layer_norm_rms_epsilon", 1e-5f);
+        builder.AddTokenizer([.. Enumerable.Range(0, Vocabulary).Select(i => ((char)('a' + i)).ToString())], [], bos: 0, eos: 1);
 
         builder.AddTensor("token_embd.weight", TensorF16, [Embedding, Vocabulary], Halves(random, Embedding * Vocabulary));
         for (int b = 0; b < blocks; b++)

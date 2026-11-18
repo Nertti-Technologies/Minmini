@@ -1,4 +1,10 @@
 <Project Sdk="Microsoft.NET.Sdk">
   <!-- Byte-pair tokenizer and chat template from file metadata. Contract: ITokenizer. May depend on Minmini.Gguf only (ADR-002). -->
+  <ItemGroup>
+    <ProjectReference Include="..\Minmini.Gguf\Minmini.Gguf.csproj" />
+  </ItemGroup>
+  <ItemGroup>
+    <InternalsVisibleTo Include="Minmini.Tokenizer.Tests" />
+  </ItemGroup>
 
 </Project>

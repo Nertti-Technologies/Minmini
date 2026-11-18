@@ -117,7 +117,7 @@ public sealed class ModelFileTests
     [Fact]
     public void Shape_cannot_be_changed_through_a_cast()
     {
-        (_, IReadOnlyList<TensorInfo> tensors) = ModelFile.Validate(new MemoryStream(GgufBuilder.TinyBitNet().Build()));
+        (_, _, IReadOnlyList<TensorInfo> tensors) = ModelFile.Validate(new MemoryStream(GgufBuilder.TinyBitNet().Build()));
         Assert.False(tensors[0].Shape is long[]);
     }
 

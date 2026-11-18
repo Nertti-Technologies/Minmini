@@ -21,8 +21,8 @@ public static class ModelFile
         try
         {
             stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read, bufferSize: 1 << 16, FileOptions.SequentialScan);
-            (BitNetHyperparameters hyperparameters, IReadOnlyList<TensorInfo> tensors) = Validate(stream);
-            var model = new ReadOnlyModelFile(stream, hyperparameters, tensors);
+            (BitNetHyperparameters hyperparameters, TokenizerMetadata tokenizer, IReadOnlyList<TensorInfo> tensors) = Validate(stream);
+            var model = new ReadOnlyModelFile(stream, hyperparameters, tokenizer, tensors);
             stream = null;
             return model;
         }
@@ -37,13 +37,14 @@ public static class ModelFile
     }
 
     /// <summary>Runs every check on a seekable stream.</summary>
-    internal static (BitNetHyperparameters Hyperparameters, IReadOnlyList<TensorInfo> Tensors) Validate(Stream stream)
+    internal static (BitNetHyperparameters Hyperparameters, TokenizerMetadata Tokenizer, IReadOnlyList<TensorInfo> Tensors) Validate(Stream stream)
     {
         GgufHeader header = GgufHeaderReader.Read(stream);
         BitNetHyperparameters hyperparameters = BitNetHyperparameters.FromMetadata(header.Metadata);
+        TokenizerMetadata tokenizer = TokenizerMetadata.FromMetadata(header.Metadata, hyperparameters.VocabularySize);
         IReadOnlyList<TensorInfo> tensors = GgufTensorDirectoryReader.Read(stream, header);
         BitNetTensorLayout.Validate(hyperparameters, tensors);
-        return (hyperparameters, tensors);
+        return (hyperparameters, tokenizer, tensors);
     }
 
     private static ModelFileException ReadFailed(Exception ex) => new(
@@ -51,11 +52,13 @@ public static class ModelFile
         $"the model file could not be read: {ex.Message} Check that the file exists and is readable.",
         ex);
 
-    private sealed class ReadOnlyModelFile(FileStream stream, BitNetHyperparameters hyperparameters, IReadOnlyList<TensorInfo> tensors) : IModelFile
+    private sealed class ReadOnlyModelFile(FileStream stream, BitNetHyperparameters hyperparameters, TokenizerMetadata tokenizer, IReadOnlyList<TensorInfo> tensors) : IModelFile
     {
         private readonly Dictionary<string, TensorInfo> _byName = tensors.ToDictionary(t => t.Name, StringComparer.Ordinal);
 
         public BitNetHyperparameters Hyperparameters { get; } = hyperparameters;
+
+        public TokenizerMetadata Tokenizer { get; } = tokenizer;
 
         public IReadOnlyList<TensorInfo> Tensors { get; } = tensors;
 

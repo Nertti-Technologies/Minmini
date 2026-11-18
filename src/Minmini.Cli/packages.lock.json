@@ -20,7 +20,10 @@
         }
       },
       "minmini.tokenizer": {
-        "type": "Project"
+        "type": "Project",
+        "dependencies": {
+          "Minmini.Gguf": "[1.0.0, )"
+        }
       }
     },
     "net11.0": {
@@ -42,7 +45,10 @@
         }
       },
       "minmini.tokenizer": {
-        "type": "Project"
+        "type": "Project",
+        "dependencies": {
+          "Minmini.Gguf": "[1.0.0, )"
+        }
       }
     }
   }

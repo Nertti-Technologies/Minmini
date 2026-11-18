@@ -56,6 +56,26 @@ internal sealed class GgufMetadata(IReadOnlyDictionary<string, GgufValue> values
         return true;
     }
 
+    /// <summary>Returns the string if the key is present; throws MN1007 if it has another type.</summary>
+    public string? GetStringOrNull(string key) => Values.ContainsKey(key) ? GetString(key) : null;
+
+    /// <summary>Returns the bool if the key is present; throws MN1007 if it has another type.</summary>
+    public bool? GetBoolOrNull(string key) => Values.ContainsKey(key) ? Get<bool>(key, GgufValueType.Bool) : null;
+
+    /// <summary>Returns the array of <paramref name="elementType"/>; throws MN1007 if missing or of another type.</summary>
+    public T[] GetArray<T>(string key, GgufValueType elementType)
+    {
+        if (Values.TryGetValue(key, out GgufValue? value) && value.ElementType != elementType)
+        {
+            throw new ModelFileException(
+                ModelFileErrorCodes.Metadata,
+                $"metadata key '{key}' has type {value.TypeName}, expected ARRAY of {GgufValue.Name(elementType)}. " +
+                "The file was written by an incompatible converter; convert it again.");
+        }
+
+        return Get<T[]>(key, GgufValueType.Array);
+    }
+
     private T Get<T>(string key, GgufValueType expected)
     {
         if (!Values.TryGetValue(key, out GgufValue? value))
