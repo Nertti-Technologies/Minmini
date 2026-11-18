@@ -168,6 +168,29 @@ public sealed class TernaryModelTests : IDisposable
     }
 
     [Fact]
+    public async Task The_repetition_history_holds_the_prompts_text_but_not_its_control_tokens()
+    {
+        using TernaryModel model = await Load(cancellationToken: TestContext.Current.CancellationToken);
+        var histories = new List<int[]>();
+        model.CreateSampler = options => new RecordingSampler(new Sampler(options), histories);
+        List<GeneratedToken> tokens = await Collect(model.GenerateAsync(s_hello, Greedy(3), TestContext.Current.CancellationToken));
+
+        // The prompt is <bos>User: Hi<eot>Assistant: , with control tokens 256 and 258 in the tiny vocabulary.
+        int[] text = [.. model.Tokenizer.Encode("User: Hi"), .. model.Tokenizer.Encode("Assistant: ")];
+        Assert.Equal(text, histories[0]);
+        Assert.Equal([.. text, .. tokens.Take(histories.Count - 1).Select(t => t.Id)], histories[^1]);
+    }
+
+    private sealed class RecordingSampler(ISampler inner, List<int[]> histories) : ISampler
+    {
+        public int Sample(ReadOnlySpan<float> logits, ReadOnlySpan<int> history)
+        {
+            histories.Add(history.ToArray());
+            return inner.Sample(logits, history);
+        }
+    }
+
+    [Fact]
     public async Task Max_tokens_limits_the_reply()
     {
         using TernaryModel model = await Load(cancellationToken: TestContext.Current.CancellationToken);

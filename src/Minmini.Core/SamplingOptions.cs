@@ -18,10 +18,13 @@ public sealed record SamplingOptions
     /// <summary>Keep the most likely tokens whose probabilities first reach this total; 1 turns the filter off.</summary>
     public float TopP { get; init; } = 0.95f;
 
-    /// <summary>Divides positive logits and multiplies negative ones of recent tokens; 1 turns it off.</summary>
+    /// <summary>
+    /// Divides positive logits and multiplies negative ones of recent tokens; 1 turns it off. Only text tokens count:
+    /// control tokens in the prompt, such as earlier end-of-turn markers, are not penalised, so replies still end.
+    /// </summary>
     public float RepetitionPenalty { get; init; } = 1f;
 
-    /// <summary>How many of the most recent tokens the repetition penalty looks at.</summary>
+    /// <summary>How many of the most recent text tokens the repetition penalty looks at.</summary>
     public int RepetitionWindow { get; init; } = 64;
 
     /// <summary>Seed for reproducible sampling; null draws one at random.</summary>

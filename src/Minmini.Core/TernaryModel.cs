@@ -36,6 +36,9 @@ public sealed class TernaryModel : IDisposable
     /// <summary>The model's tokenizer.</summary>
     public ITokenizer Tokenizer => _tokenizer;
 
+    // Tests replace this to see what a sampler is given; the product always uses the real one.
+    internal Func<SamplingOptions, ISampler> CreateSampler { get; set; } = options => new Sampler(options);
+
     /// <summary>
     /// Loads a model file on a dedicated thread: validates it (MN1xxx), refuses a file whose size or SHA-256 matches
     /// no entry in the shipped manifest (MN1011), and loads its weights. The file is read once, and the SHA-256 is of
@@ -110,7 +113,7 @@ public sealed class TernaryModel : IDisposable
             throw new GenerationException(GenerationErrorCodes.InvalidOptions, $"MaxTokens must be at least 1, but is {options.MaxTokens}.");
         }
 
-        var sampler = new Sampler(options.Sampling);
+        ISampler sampler = CreateSampler(options.Sampling);
         Channel<GeneratedToken> channel = Channel.CreateUnbounded<GeneratedToken>(new UnboundedChannelOptions { SingleReader = true, SingleWriter = true });
         using var stop = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         Task worker = OnDedicatedThread(() => Generate(messages, sampler, options.MaxTokens, channel.Writer, stop.Token), CancellationToken.None);
@@ -143,7 +146,7 @@ public sealed class TernaryModel : IDisposable
 
     // Runs on the worker thread: encode, prompt, then one token per step until a control token, the limit, or
     // cancellation.
-    private void Generate(IReadOnlyList<ChatTurn> messages, Sampler sampler, int maxTokens, ChannelWriter<GeneratedToken> writer, CancellationToken cancellationToken)
+    private void Generate(IReadOnlyList<ChatTurn> messages, ISampler sampler, int maxTokens, ChannelWriter<GeneratedToken> writer, CancellationToken cancellationToken)
     {
         try
         {
@@ -157,14 +160,19 @@ public sealed class TernaryModel : IDisposable
 
             var pass = new ForwardPass(_weights, _kernel, _contextTokens);
 
-            // The context bounds the history, however large MaxTokens is.
+            // The context bounds the history, however large MaxTokens is. The history feeds the repetition penalty and
+            // holds text tokens only: penalising the prompt's control tokens would make ending the reply less likely
+            // (P2-R3c). Replied tokens are never control tokens, because any control token ends the reply.
             var history = new List<int>((int)Math.Min(_contextTokens, (long)prompt.Count + maxTokens));
             float[] logits = [];
             foreach (int token in prompt)
             {
                 cancellationToken.ThrowIfCancellationRequested();
                 logits = pass.Next(token).ToArray();
-                history.Add(token);
+                if (!_chat.EndsReply(token))
+                {
+                    history.Add(token);
+                }
             }
 
             TokenStreamDecoder decoder = _tokenizer.CreateStreamDecoder();
