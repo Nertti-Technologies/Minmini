@@ -4,8 +4,8 @@ using Minmini.Kernels;
 namespace Minmini.Core;
 
 /// <summary>
-/// The scalar forward pass of one sequence, one token at a time, with the keys and values of earlier positions kept
-/// in half precision as the reference keeps them. Not thread-safe: one instance per sequence.
+/// The scalar forward pass of one sequence, one token at a time, over a <see cref="KeyValueCache"/> of earlier
+/// positions. Not thread-safe: one instance per sequence.
 /// </summary>
 /// <remarks>Order of operations: prep notes §8. Half-precision rounding of the cache, of the query and of the
 /// attention probabilities follows the reference's x86 path, where the golden data is produced.</remarks>
@@ -19,17 +19,7 @@ internal sealed class ForwardPass
     private readonly int _queriesPerKvHead;
     private readonly float _attentionScale;
 
-    // Positions the cache holds before its first growth: 256 x 640 x 2 bytes x 2 x 30 blocks is 19.7 MB for the
-    // official model, where the full 4,096-token context would be 315 MB.
-    private const int InitialCapacity = 256;
-
-    private readonly int _contextLength;
-
-    // Per block: [position, kvWidth] keys after rotary positions, and values. Grown by doubling, up to the context
-    // length, so memory follows the tokens actually processed rather than a length taken from the file.
-    private readonly Half[][] _keys;
-    private readonly Half[][] _values;
-    private int _capacity;
+    private readonly KeyValueCache _cache;
 
     // Scratch space, sized once.
     private readonly float[] _x, _normed, _q, _k, _v, _attention, _attentionNormed, _projected;
@@ -46,30 +36,22 @@ internal sealed class ForwardPass
     /// null means the model's.</param>
     /// <param name="initialCapacity">Positions the cache holds before it first grows; tests lower it to exercise
     /// growth.</param>
-    public ForwardPass(BitNetWeights weights, ITernaryKernel kernel, int? contextLength = null, int initialCapacity = InitialCapacity)
+    public ForwardPass(BitNetWeights weights, ITernaryKernel kernel, int? contextLength = null, int initialCapacity = KeyValueCache.DefaultInitialCapacity)
     {
         ArgumentNullException.ThrowIfNull(weights);
         ArgumentNullException.ThrowIfNull(kernel);
         _weights = weights;
         _kernel = kernel;
         _p = weights.Hyperparameters;
-        _contextLength = contextLength ?? _p.ContextLength;
-        ArgumentOutOfRangeException.ThrowIfLessThan(_contextLength, 1, nameof(contextLength));
-        ArgumentOutOfRangeException.ThrowIfGreaterThan(_contextLength, _p.ContextLength, nameof(contextLength));
+        int length = contextLength ?? _p.ContextLength;
+        ArgumentOutOfRangeException.ThrowIfLessThan(length, 1, nameof(contextLength));
+        ArgumentOutOfRangeException.ThrowIfGreaterThan(length, _p.ContextLength, nameof(contextLength));
         _headDimension = _p.EmbeddingLength / _p.HeadCount;
         _kvWidth = _headDimension * _p.KeyValueHeadCount;
         _queriesPerKvHead = _p.HeadCount / _p.KeyValueHeadCount;
         _attentionScale = 1f / MathF.Sqrt(_headDimension);
 
-        ArgumentOutOfRangeException.ThrowIfLessThan(initialCapacity, 1);
-        _capacity = Math.Min(initialCapacity, _contextLength);
-        _keys = new Half[_p.BlockCount][];
-        _values = new Half[_p.BlockCount][];
-        for (int b = 0; b < _p.BlockCount; b++)
-        {
-            _keys[b] = new Half[_capacity * _kvWidth];
-            _values[b] = new Half[_capacity * _kvWidth];
-        }
+        _cache = new KeyValueCache(_p.BlockCount, _kvWidth, length, initialCapacity);
 
         int e = _p.EmbeddingLength, ff = _p.FeedForwardLength;
         _x = new float[e];
@@ -83,8 +65,8 @@ internal sealed class ForwardPass
         _gate = new float[ff];
         _up = new float[ff];
         _ffnNormed = new float[ff];
-        _scores = new float[_capacity];
-        _probabilities = new Half[_capacity];
+        _scores = new float[_cache.Capacity];
+        _probabilities = new Half[_cache.Capacity];
         _queryHalf = new Half[_headDimension];
         _logits = new float[_p.VocabularySize];
         _quantized = new sbyte[Math.Max(e, ff)];
@@ -92,7 +74,16 @@ internal sealed class ForwardPass
     }
 
     /// <summary>Number of tokens processed so far; the position of the next token.</summary>
-    public int Position { get; private set; }
+    public int Position => _cache.Length;
+
+    /// <summary>Bytes held by the key/value cache.</summary>
+    public long CacheBytes => _cache.AllocatedBytes;
+
+    /// <summary>
+    /// Forgets every position from <paramref name="position"/> on, so the next token is processed at that position.
+    /// Used to reuse a shared prompt prefix.
+    /// </summary>
+    public void Rewind(int position) => _cache.Rewind(position);
 
     /// <summary>
     /// Processes one token at the next position and returns the logits for the token after it. The returned span is
@@ -105,14 +96,11 @@ internal sealed class ForwardPass
             throw new ArgumentOutOfRangeException(nameof(token), token, $"Token IDs run from 0 to {_p.VocabularySize - 1}.");
         }
 
-        if (Position >= _contextLength)
+        _cache.Reserve();
+        if (_scores.Length < _cache.Capacity)
         {
-            throw new InvalidOperationException($"The sequence has reached the context length of {_contextLength} tokens.");
-        }
-
-        if (Position == _capacity)
-        {
-            Grow();
+            _scores = new float[_cache.Capacity];
+            _probabilities = new Half[_cache.Capacity];
         }
 
         int e = _p.EmbeddingLength;
@@ -141,23 +129,8 @@ internal sealed class ForwardPass
             }
         }
 
-        Position++;
+        _cache.Commit();
         return _logits;
-    }
-
-    // Doubles the cache, capped at the context length; the bound in BitNetHyperparameters keeps the size within
-    // array limits.
-    private void Grow()
-    {
-        _capacity = (int)Math.Min(2L * _capacity, _contextLength);
-        for (int b = 0; b < _keys.Length; b++)
-        {
-            Array.Resize(ref _keys[b], _capacity * _kvWidth);
-            Array.Resize(ref _values[b], _capacity * _kvWidth);
-        }
-
-        _scores = new float[_capacity];
-        _probabilities = new Half[_capacity];
     }
 
     private void Attention(int blockIndex, BitNetBlock block)
@@ -177,13 +150,9 @@ internal sealed class ForwardPass
             TransformerMath.RopeNeox(_k.AsSpan(h * _headDimension, _headDimension), Position, _p.RopeDimensionCount, _p.RopeFrequencyBase);
         }
 
-        Span<Half> keys = _keys[blockIndex];
-        Span<Half> values = _values[blockIndex];
-        for (int i = 0; i < _kvWidth; i++)
-        {
-            keys[(Position * _kvWidth) + i] = (Half)_k[i];
-            values[(Position * _kvWidth) + i] = (Half)_v[i];
-        }
+        _cache.Write(blockIndex, _k, _v);
+        ReadOnlySpan<Half> keys = _cache.Keys(blockIndex);
+        ReadOnlySpan<Half> values = _cache.Values(blockIndex);
 
         int length = Position + 1;
         for (int h = 0; h < _p.HeadCount; h++)

@@ -96,6 +96,40 @@ public sealed class ForwardPassTests
         }
     }
 
+    // P2-T03: a rewound pass continues exactly as a fresh pass over the kept prefix.
+    [Fact]
+    public void Rewinding_reuses_the_prefix()
+    {
+        var reused = new ForwardPass(s_tiny, new ScalarTernaryKernel());
+        foreach (int token in (int[])[3, 1, 4, 1, 5])
+        {
+            reused.Next(token);
+        }
+
+        reused.Rewind(2);
+        Assert.Equal(2, reused.Position);
+        float[][] fresh = Run(s_tiny, 3, 1, 7, 2);
+        Assert.Equal(fresh[2], reused.Next(7).ToArray());
+        Assert.Equal(fresh[3], reused.Next(2).ToArray());
+    }
+
+    [Fact]
+    public void Cache_memory_follows_the_tokens_processed()
+    {
+        BitNetWeights weights = Load(GgufBuilder.TinyBitNet(contextLength: 1024));
+        var pass = new ForwardPass(weights, new ScalarTernaryKernel());
+        pass.Next(1);
+        long small = pass.CacheBytes;
+        for (int i = 1; i < 300; i++)
+        {
+            pass.Next(i % 8);
+        }
+
+        // 2 blocks x keys and values x positions x 64 values x 2 bytes.
+        Assert.Equal(2L * 2 * 256 * 64 * 2, small);
+        Assert.Equal(2L * 2 * 512 * 64 * 2, pass.CacheBytes);
+    }
+
     [Fact]
     public void A_shorter_context_can_be_chosen()
     {
