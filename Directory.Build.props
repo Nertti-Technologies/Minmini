@@ -22,13 +22,13 @@
     <IsPackable>false</IsPackable>
     <!-- One prerelease version for all three packages until all five gates pass (ADR-006, decision 38). -->
     <Version>0.1.0-preview.1</Version>
-    <PackageProjectUrl>https://github.com/Nerttiyana-Technologies/Minmini</PackageProjectUrl>
+    <PackageProjectUrl>https://github.com/Nertti-Technologies/Minmini</PackageProjectUrl>
     <PackageReadmeFile>README.md</PackageReadmeFile>
     <PackageTags>bitnet;ternary;llm;inference;gguf;cpu</PackageTags>
     <Authors>Suresh Subramanian</Authors>
     <Copyright>Copyright (c) Nerttiyana Technologies Private Limited</Copyright>
     <PackageLicenseExpression>Apache-2.0</PackageLicenseExpression>
-    <RepositoryUrl>https://github.com/Nerttiyana-Technologies/Minmini</RepositoryUrl>
+    <RepositoryUrl>https://github.com/Nertti-Technologies/Minmini</RepositoryUrl>
     <RepositoryType>git</RepositoryType>
   </PropertyGroup>
 
