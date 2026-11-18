@@ -1,0 +1,26 @@
+<Project>
+  <!-- Placeholder packages that hold the nuget.org IDs, published once by .github/workflows/build.yml.
+       Deliberately does not import the repository props: these packages contain no Minmini code. -->
+  <PropertyGroup>
+    <Version>0.0.1-placeholder</Version>
+    <Authors>Suresh Subramanian</Authors>
+    <Copyright>Copyright (c) Suresh Subramanian</Copyright>
+    <PackageLicenseExpression>Apache-2.0</PackageLicenseExpression>
+    <PackageProjectUrl>https://github.com/isureshsubramanian/Minmini</PackageProjectUrl>
+    <RepositoryUrl>https://github.com/isureshsubramanian/Minmini</RepositoryUrl>
+    <RepositoryType>git</RepositoryType>
+    <PackageReadmeFile>README.md</PackageReadmeFile>
+    <PackageTags>placeholder</PackageTags>
+    <Description>Placeholder that reserves this package ID for the Minmini project. It contains no functionality and should not be installed. Minmini is an Apache-2.0 .NET library for running BitNet b1.58 ternary-weight language models on the CPU. Follow progress at https://github.com/isureshsubramanian/Minmini.</Description>
+    <Deterministic>true</Deterministic>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
+  </PropertyGroup>
+  <ItemGroup>
+    <None Include="$(MSBuildThisFileDirectory)README.md" Pack="true" PackagePath="" />
+    <None Include="$(MSBuildThisFileDirectory)../../LICENSE" Pack="true" PackagePath="" />
+    <None Include="$(MSBuildThisFileDirectory)../../NOTICE" Pack="true" PackagePath="" />
+    <None Include="$(MSBuildThisFileDirectory)../../THIRD-PARTY-NOTICES.txt" Pack="true" PackagePath="" />
+  </ItemGroup>
+</Project>

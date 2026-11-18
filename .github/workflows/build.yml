@@ -1,0 +1,97 @@
+name: Publish
+
+# Publishes to nuget.org through Trusted Publishing: no API key is stored anywhere.
+# Coupled to the nuget.org trusted-publishing policy, which names this file (build.yml) and the
+# environment (production); renaming either stops publishing until the policy is edited to match.
+# The production environment requires the owner's approval and accepts only main and v* tags.
+#
+# For now it publishes only the placeholder packages in build/placeholders, which hold the IDs.
+on:
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: read
+
+concurrency:
+  group: publish
+  cancel-in-progress: false
+
+jobs:
+  pack:
+    name: Pack
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        with:
+          global-json-file: global.json
+
+      # The tag must name exactly the version being packed, so no other tag can publish.
+      - name: Check the tag matches the version
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          version=$(dotnet msbuild build/placeholders/Minmini/Minmini.csproj -getProperty:Version)
+          if [ "$TAG" != "v$version" ]; then
+            echo "Tag $TAG does not match version $version; nothing is published." >&2
+            exit 1
+          fi
+
+      - name: Pack
+        run: |
+          for project in Minmini Minmini.Extensions.AI Minmini.Cli; do
+            dotnet pack "build/placeholders/$project" -c Release -o "$RUNNER_TEMP/packages"
+          done
+
+      - name: Check package IDs and legal files
+        run: |
+          cd "$RUNNER_TEMP/packages"
+          ls *.nupkg | sort > found.txt
+          printf '%s\n' Minmini.0.0.1-placeholder.nupkg Minmini.Cli.0.0.1-placeholder.nupkg \
+            Minmini.Extensions.AI.0.0.1-placeholder.nupkg | sort > expected.txt
+          diff expected.txt found.txt
+          for package in *.nupkg; do
+            for file in LICENSE NOTICE THIRD-PARTY-NOTICES.txt README.md; do
+              unzip -l "$package" "$file" > /dev/null || { echo "$package lacks $file" >&2; exit 1; }
+            done
+          done
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: packages
+          path: ${{ runner.temp }}/packages/*.nupkg
+          if-no-files-found: error
+          retention-days: 7
+
+  publish:
+    name: Publish to nuget.org
+    needs: pack
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    environment: production
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: packages
+          path: packages
+
+      - name: Log in to nuget.org
+        id: login
+        uses: NuGet/login@8d196754b4036150537f80ac539e15c2f1028841 # v1.2.0
+        with:
+          user: suresh-subramanian
+
+      - name: Push
+        env:
+          NUGET_API_KEY: ${{ steps.login.outputs.NUGET_API_KEY }}
+        run: |
+          dotnet nuget push "packages/*.nupkg" --api-key "$NUGET_API_KEY" \
+            --source https://api.nuget.org/v3/index.json --skip-duplicate
