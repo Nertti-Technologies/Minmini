@@ -10,6 +10,10 @@
     <EnforceCodeStyleInBuild>true</EnforceCodeStyleInBuild>
     <GenerateDocumentationFile>true</GenerateDocumentationFile>
     <Deterministic>true</Deterministic>
+    <!-- Each project's resolved packages are pinned in packages.lock.json, committed with the change
+         that alters them. CI restores in locked mode (below), so a graph that differs from the lock
+         file fails instead of resolving to something new. -->
+    <RestorePackagesWithLockFile>true</RestorePackagesWithLockFile>
     <!-- ADR-002: unsafe code is allowed only in Minmini.Kernels, which opts in itself. -->
     <AllowUnsafeBlocks>false</AllowUnsafeBlocks>
     <!-- Packaging is switched on per project in P4-T05. -->
@@ -32,5 +36,6 @@
 
   <PropertyGroup Condition="'$(GITHUB_ACTIONS)' == 'true'">
     <ContinuousIntegrationBuild>true</ContinuousIntegrationBuild>
+    <RestoreLockedMode>true</RestoreLockedMode>
   </PropertyGroup>
 </Project>
