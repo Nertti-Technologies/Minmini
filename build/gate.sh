@@ -1,11 +1,12 @@
 #!/usr/bin/env bash
-# Local gate: run before every commit. CI runs the same steps.
+# Local gate: run before every commit and before every push. CI runs these checks too, and adds the
+# tracked-files self-test, a package-contents check and more platforms (.github/workflows/ci.yml).
 #
 #   build/gate.sh
 #
-# 1. no private path, secret or model file is tracked
+# 1. no private path, secret or model file is tracked, in the index or in any commit not yet pushed
 # 2. THIRD-PARTY-NOTICES.txt matches what the shipped projects contain, and every licence is allowed
-# 3. clean build of both frameworks with warnings as errors
+# 3. clean (non-incremental) build of both frameworks with warnings as errors
 # 4. all tests on both frameworks
 
 set -euo pipefail
@@ -15,12 +16,18 @@ step() { printf '\n== %s\n' "$1"; }
 
 step "Tracked files"
 build/check-tracked-files.sh
+# A file added in one local commit and deleted in the next is gone from the index but still in the
+# commit that would be pushed. Commits already on a remote were checked before they were pushed.
+unpushed=$(git rev-list HEAD --not --remotes)
+if [ -n "$unpushed" ]; then
+    build/check-tracked-files.sh $unpushed
+fi
 
 step "Third-party notices"
 dotnet run build/notices.cs -- --check
 
 step "Build"
-dotnet build Minmini.slnx -c Release
+dotnet build Minmini.slnx -c Release --no-incremental
 
 step "Test"
 dotnet test --solution Minmini.slnx -c Release --no-build

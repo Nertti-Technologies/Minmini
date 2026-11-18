@@ -27,23 +27,11 @@ jobs:
       - name: Self-test the check
         run: build/test-check-tracked-files.sh
 
-      # Every commit in the push is checked, not only the last one, so a file added in one
-      # commit and deleted in the next still fails. New branches, force pushes and manual runs
-      # check every commit not on main.
-      - name: Check every pushed commit
-        env:
-          BEFORE: ${{ github.event.before }}
-          SHA: ${{ github.sha }}
-        run: |
-          if [ -n "$BEFORE" ] && [ "$BEFORE" != "0000000000000000000000000000000000000000" ] \
-             && git cat-file -e "$BEFORE^{commit}" 2>/dev/null; then
-            revs=$(git rev-list "$BEFORE..$SHA")
-          else
-            revs=$(git rev-list "$SHA" --not origin/main)
-          fi
-          [ -n "$revs" ] || revs=$SHA
-          echo "Checking $(echo "$revs" | wc -w) commit(s)"
-          build/check-tracked-files.sh $revs
+      # Every commit reachable from this one is checked, not only those in the push: a run that was
+      # cancelled by a newer push never finished its own range, so a range check would leave its
+      # commits unchecked. Measured 18 Nov 2026: about 0.35 s per commit on an M3 Max.
+      - name: Check every commit in the history
+        run: build/check-tracked-files.sh $(git rev-list HEAD)
 
       - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
         with:

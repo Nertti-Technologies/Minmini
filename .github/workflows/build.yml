@@ -3,7 +3,9 @@ name: Publish
 # Publishes to nuget.org through Trusted Publishing: no API key is stored anywhere.
 # Coupled to the nuget.org trusted-publishing policy, which names this file (build.yml) and the
 # environment (production); renaming either stops publishing until the policy is edited to match.
-# The production environment requires the owner's approval and accepts only main and v* tags.
+# The production environment accepts only main and v* tags; it has no required reviewer (the plan
+# does not offer one for private repositories). The guard is a tag ruleset that lets only
+# repository admins create, move or delete v* tags.
 #
 # For now it publishes only the placeholder packages in build/placeholders, which hold the IDs.
 on:

@@ -32,6 +32,13 @@ Console.CancelKeyPress += (_, e) => { e.Cancel = true; cancellation.Cancel(); };
 
 try
 {
+    string[] unknown = [.. args.Where(a => a != "--check")];
+    if (unknown.Length > 0)
+    {
+        Console.Error.WriteLine($"error: unknown argument(s): {string.Join(' ', unknown)}. Usage: dotnet run build/notices.cs [-- --check]");
+        return 2;
+    }
+
     bool check = args.Contains("--check");
     string root = FindRepositoryRoot();
     string thirdParty = Path.Combine(root, "build", "third-party");
@@ -186,7 +193,15 @@ static Notice PackageNotice(PackageId package, string packagesRoot, Manifest man
     else if (licence is not null && (string?)licence.Attribute("type") == "file")
     {
         // A licence file can say anything, so it ships verbatim and must have been read and classified by a person.
-        text = Normalise(File.ReadAllText(Path.Combine(dir, licence.Value.Trim())));
+        // The path comes from the package, so it must stay inside the package folder.
+        string packageDir = Path.GetFullPath(dir);
+        string licencePath = Path.GetFullPath(Path.Combine(packageDir, licence.Value.Trim()));
+        if (!licencePath.StartsWith(packageDir + Path.DirectorySeparatorChar, StringComparison.Ordinal))
+        {
+            throw new NoticesInputException($"{package} names a licence file outside its package folder: {licence.Value.Trim()}");
+        }
+
+        text = Normalise(File.ReadAllText(licencePath));
         if (!manifest.ReviewedPackageLicences.TryGetValue(package.ToString(), out string? reviewed))
         {
             problems.Add($"{package} ships its own licence file. Read it, then record its SPDX identifier under reviewedPackageLicences in build/third-party/manifest.json.");

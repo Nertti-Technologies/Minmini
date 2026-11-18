@@ -154,7 +154,7 @@ No release is published unless three independent comparisons pass on every suppo
 
 The tokenizer is checked separately against the model's official tokenizer over a multilingual text corpus. Malformed-file tests cover truncated files, bad offsets, oversized counts and wrong tensor types.
 
-Continuous integration runs every test on Windows x64, Linux x64, Linux ARM64 and macOS ARM64, on both target frameworks.
+Continuous integration runs every test on both target frameworks on Windows x64, Linux x64 and Linux ARM64 for every push. macOS ARM64 joins in runs started by hand, and every phase gate requires one run that is green on all four platforms.
 
 ## Security model
 
@@ -263,7 +263,7 @@ dotnet build
 dotnet test
 ```
 
-Requirements will be the .NET SDK version pinned in `global.json` and nothing else.
+Requirements: the .NET SDK version pinned in `global.json`, plus the .NET 10 runtime so the `net10.0` tests can run (the .NET 11 SDK carries only the .NET 11 runtime). Nothing else.
 
 ## Contributing
 
