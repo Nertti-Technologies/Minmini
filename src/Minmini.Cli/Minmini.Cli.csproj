@@ -4,6 +4,8 @@
     <OutputType>Exe</OutputType>
     <AssemblyName>minmini</AssemblyName>
     <RootNamespace>Minmini.Cli</RootNamespace>
+    <!-- NuGet IDs are case-insensitive: without this the ID would default to the assembly name and collide with the core package Minmini. -->
+    <PackageId>Minmini.Cli</PackageId>
     <PackAsTool>true</PackAsTool>
     <ToolCommandName>minmini</ToolCommandName>
   </PropertyGroup>
