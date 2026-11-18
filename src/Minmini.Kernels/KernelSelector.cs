@@ -1,0 +1,42 @@
+namespace Minmini.Kernels;
+
+/// <summary>
+/// Chooses the ternary kernel for a CPU (ADR-003): the first kernel, in order of preference, whose required features
+/// the CPU has. The scalar kernel needs none and comes last, so every CPU gets a kernel. The choice is reported
+/// through the kernel's <see cref="ITernaryKernel.Name"/> in <c>ModelInfo.Kernel</c>, so falling back to scalar is
+/// never silent.
+/// </summary>
+internal static class KernelSelector
+{
+    /// <summary>A kernel and the CPU features it needs.</summary>
+    internal sealed record Candidate(string Name, Func<CpuFeatures, bool> Supports, Func<ITernaryKernel> Create);
+
+    /// <summary>
+    /// Kernels in order of preference, fastest first. P3-T02 (NEON) and P3-T03 (AVX2) add theirs ahead of scalar, each
+    /// only after it equals the scalar kernel bit for bit (P3-T04).
+    /// </summary>
+    internal static IReadOnlyList<Candidate> Candidates { get; } =
+    [
+        new("scalar", _ => true, () => new ScalarTernaryKernel()),
+    ];
+
+    /// <summary>The kernel for this CPU, detected once per call; call it once per model load.</summary>
+    public static ITernaryKernel Select() => Select(CpuFeatures.Detect(), Candidates);
+
+    /// <summary>The first candidate the features support.</summary>
+    internal static ITernaryKernel Select(CpuFeatures features, IReadOnlyList<Candidate> candidates)
+    {
+        ArgumentNullException.ThrowIfNull(features);
+        ArgumentNullException.ThrowIfNull(candidates);
+        foreach (Candidate candidate in candidates)
+        {
+            if (candidate.Supports(features))
+            {
+                return candidate.Create();
+            }
+        }
+
+        // The scalar candidate supports every CPU, so only a list without it gets here.
+        throw new InvalidOperationException("No kernel supports this CPU; the scalar kernel must always be a candidate.");
+    }
+}

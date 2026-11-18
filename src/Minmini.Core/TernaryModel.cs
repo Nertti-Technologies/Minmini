@@ -114,7 +114,7 @@ public sealed class TernaryModel : IDisposable, IAsyncDisposable
         }
 
         // WaitAsync lets the caller go on cancellation even if the open itself is stuck in the operating system.
-        return OnDedicatedThread(() => Load(path, options, manifest, kernel ?? new ScalarTernaryKernel(), cancellationToken), cancellationToken).WaitAsync(cancellationToken);
+        return OnDedicatedThread(() => Load(path, options, manifest, kernel ?? KernelSelector.Select(), cancellationToken), cancellationToken).WaitAsync(cancellationToken);
     }
 
     private static TernaryModel Load(string path, ModelOptions options, ModelManifest manifest, ITernaryKernel kernel, CancellationToken cancellationToken)
