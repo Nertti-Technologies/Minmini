@@ -61,7 +61,7 @@ public sealed class CommandLineTests : IDisposable
         string status = _error.ToString();
         Assert.Contains("model     Tiny test model", status, StringComparison.Ordinal);
         Assert.Contains("verify    sha256 ok   metadata ok", status, StringComparison.Ordinal);
-        Assert.Contains("kernel    scalar", status, StringComparison.Ordinal);
+        Assert.Contains($"kernel    {Minmini.Kernels.KernelSelector.Select().Name}", status, StringComparison.Ordinal);
         Assert.Matches(@"output    (1 token|\d+ tokens)    ", status);
         Assert.DoesNotContain("Hi there", status, StringComparison.Ordinal);
     }
@@ -182,7 +182,7 @@ public sealed class CommandLineTests : IDisposable
         Assert.Contains("<cache folder>", report, StringComparison.Ordinal);
 
         // ADR-003: a benchmark names its thread count.
-        Assert.Matches(@"kernel scalar, \d+ threads", report);
+        Assert.Matches($@"kernel {Minmini.Kernels.KernelSelector.Select().Name}, \d+ threads", report);
     }
 
     // P3-T06: one self-contained report per thread count, each with prompt speed; greedy output is the same on all.
@@ -193,8 +193,9 @@ public sealed class CommandLineTests : IDisposable
         Assert.True(code == CommandLine.Success, _error.ToString());
         string report = _output.ToString();
         Assert.Equal(2, System.Text.RegularExpressions.Regex.Count(report, "^minmini bench ", System.Text.RegularExpressions.RegexOptions.Multiline));
-        Assert.Contains("kernel scalar, 1 threads", report, StringComparison.Ordinal);
-        Assert.Contains("kernel scalar, 2 threads", report, StringComparison.Ordinal);
+        string kernel = Minmini.Kernels.KernelSelector.Select().Name;
+        Assert.Contains($"kernel {kernel}, 1 threads", report, StringComparison.Ordinal);
+        Assert.Contains($"kernel {kernel}, 2 threads", report, StringComparison.Ordinal);
         Assert.Equal(2, System.Text.RegularExpressions.Regex.Count(report, @"^prompt \(tok/s\)\s+\d", System.Text.RegularExpressions.RegexOptions.Multiline));
         Assert.Matches(@"prompt \d+ tokens; reply 2 tokens each", report);
         Assert.DoesNotContain("not measured prompt speed", report, StringComparison.Ordinal);

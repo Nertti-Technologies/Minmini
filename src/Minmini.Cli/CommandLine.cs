@@ -320,14 +320,14 @@ internal sealed class CommandLine(Func<ModelSource, ModelOptions, CancellationTo
         Line($"command      minmini {string.Join(' ', args)}");
         Line($"method       ns per matrix-vector product; synthetic ternary weights and int8 activations (fixed seed) in the official model's shapes; rows split across threads as in generation");
         Line($"runs         {runs} measured of at least {KernelRunLength.TotalMilliseconds:0} ms each, {warmup} warm-up discarded; output checked equal to the scalar kernel on one thread");
-        Line($"{"kernel",-8}{"shape",-11}{"rows x inputs",15}{"threads",8}{"median ns",13}{"min",13}{"max",13}{"spread",8}{"weights/ns",12}");
+        Line($"{"kernel",-10}{"shape",-11}{"rows x inputs",15}{"threads",8}{"median ns",13}{"min",13}{"max",13}{"spread",8}{"weights/ns",12}");
         foreach (KernelBenchmark.Timing t in timings)
         {
             double[] sorted = [.. t.Nanoseconds.Order()];
             double median = sorted.Length % 2 == 1 ? sorted[sorted.Length / 2] : (sorted[(sorted.Length / 2) - 1] + sorted[sorted.Length / 2]) / 2;
             double spread = median > 0 ? (sorted[^1] - sorted[0]) / median : 0;
             double weightsPerNs = (double)t.Shape.Rows * t.Shape.Inputs / median;
-            Line($"{t.Kernel,-8}{t.Shape.Name,-11}{$"{t.Shape.Rows} x {t.Shape.Inputs}",15}{t.Threads,8}{median,13:0}{sorted[0],13:0}{sorted[^1],13:0}{spread,8:0%}{weightsPerNs,12:0.00}{(t.MatchesScalar ? "" : "  OUTPUT DIFFERS")}");
+            Line($"{t.Kernel,-10}{t.Shape.Name,-11}{$"{t.Shape.Rows} x {t.Shape.Inputs}",15}{t.Threads,8}{median,13:0}{sorted[0],13:0}{sorted[^1],13:0}{spread,8:0%}{weightsPerNs,12:0.00}{(t.MatchesScalar ? "" : "  OUTPUT DIFFERS")}");
         }
 
         if (runs < 10)

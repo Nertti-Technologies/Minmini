@@ -34,9 +34,9 @@ public sealed class KernelSelectorTests
     [Fact]
     public void Each_flag_follows_its_own_runtime_switch()
     {
-        (string knob, string expect) = Dp.IsSupported ? ("DOTNET_EnableArm64Dp", "neon")
-            : Avx2.IsSupported ? ("DOTNET_EnableAVX2", "none")
-            : (null!, null!);
+        (string knob, string expect, string kernel) = Dp.IsSupported ? ("DOTNET_EnableArm64Dp", "neon", "neon")
+            : Avx2.IsSupported ? ("DOTNET_EnableAVX2", "none", "scalar")
+            : (null!, null!, null!);
         if (knob is null)
         {
             Assert.Skip("Needs a CPU with the dot-product extension or AVX2 to switch one off.");
@@ -49,7 +49,7 @@ public sealed class KernelSelectorTests
         {
             RedirectStandardOutput = true,
             RedirectStandardError = true,
-            Environment = { [knob] = "0", ["MINMINI_EXPECTED_FEATURES"] = expect },
+            Environment = { [knob] = "0", ["MINMINI_EXPECTED_FEATURES"] = expect, ["MINMINI_EXPECTED_KERNEL"] = kernel },
         };
         start.ArgumentList.Add("-method");
         start.ArgumentList.Add("*" + nameof(Child_reports_the_expected_features));
@@ -72,6 +72,9 @@ public sealed class KernelSelectorTests
         }
 
         Assert.Equal(expected, CpuFeatures.Detect().ToString());
+
+        // With the feature switched off, selection falls back to the next kernel rather than failing.
+        Assert.Equal(Environment.GetEnvironmentVariable("MINMINI_EXPECTED_KERNEL"), KernelSelector.Select().Name);
     }
 
     [Fact]
@@ -83,12 +86,20 @@ public sealed class KernelSelectorTests
         Assert.IsType<ScalarTernaryKernel>(scalar.Create());
     }
 
-    // Until P3-T02 and P3-T03 add SIMD kernels, every CPU gets the scalar kernel.
+    // P3-T02, P3-T03: the real candidates, fastest supported first.
+    [Theory]
+    [InlineData(true, true, false, "neon-dot")]
+    [InlineData(true, false, false, "neon")]
+    [InlineData(false, false, true, "avx2")]
+    [InlineData(false, false, false, "scalar")]
+    public void Each_cpu_gets_its_fastest_kernel(bool neon, bool dotProduct, bool avx2, string expected) =>
+        Assert.Equal(expected, KernelSelector.Select(new CpuFeatures(neon, dotProduct, avx2), KernelSelector.Candidates).Name);
+
     [Fact]
-    public void Today_every_cpu_gets_the_scalar_kernel()
+    public void This_cpu_gets_the_kernel_its_features_call_for()
     {
-        Assert.Equal("scalar", KernelSelector.Select().Name);
-        Assert.Equal("scalar", KernelSelector.Select(new CpuFeatures(true, true, true), KernelSelector.Candidates).Name);
+        string expected = Dp.IsSupported ? "neon-dot" : AdvSimd.Arm64.IsSupported ? "neon" : Avx2.IsSupported ? "avx2" : "scalar";
+        Assert.Equal(expected, KernelSelector.Select().Name);
     }
 
     [Theory]

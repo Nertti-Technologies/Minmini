@@ -12,11 +12,14 @@ internal static class KernelSelector
     internal sealed record Candidate(string Name, Func<CpuFeatures, bool> Supports, Func<ITernaryKernel> Create);
 
     /// <summary>
-    /// Kernels in order of preference, fastest first. P3-T02 (NEON) and P3-T03 (AVX2) add theirs ahead of scalar, each
-    /// only after it equals the scalar kernel bit for bit (P3-T04).
+    /// Kernels in order of preference, fastest first; each equals the scalar kernel bit for bit (P3-T04). A CPU is
+    /// either ARM64 or x86-64, so at most one SIMD family applies; within NEON, the dot-product kernel comes first.
     /// </summary>
     internal static IReadOnlyList<Candidate> Candidates { get; } =
     [
+        new("neon-dot", f => f.Neon && f.NeonDotProduct, () => new NeonTernaryKernel(dotProduct: true)),
+        new("neon", f => f.Neon, () => new NeonTernaryKernel(dotProduct: false)),
+        new("avx2", f => f.Avx2, () => new Avx2TernaryKernel()),
         new("scalar", _ => true, () => new ScalarTernaryKernel()),
     ];
 
