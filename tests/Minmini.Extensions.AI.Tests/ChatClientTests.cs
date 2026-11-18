@@ -232,13 +232,60 @@ public sealed class ChatClientTests : IAsyncLifetime
     public async Task A_failed_load_is_reported_and_tried_again()
     {
         int loads = 0;
-        using var client = new LazyChatClient(ModelSource.FromFile(_path), null, (_, _, c) =>
-            Interlocked.Increment(ref loads) == 1 ? Task.FromException<TernaryModel>(new DownloadException(DownloadErrorCodes.Transfer, "offline")) : LoadTiny(c));
+        using var client = new LazyChatClient(
+            ModelSource.FromFile(_path),
+            null,
+            (_, _, c) => Interlocked.Increment(ref loads) == 1 ? Task.FromException<TernaryModel>(new DownloadException(DownloadErrorCodes.Transfer, "offline")) : LoadTiny(c),
+            retryAfter: TimeSpan.Zero);
 
         DownloadException ex = await Assert.ThrowsAsync<DownloadException>(() => client.GetResponseAsync(s_hello, s_greedy, TestContext.Current.CancellationToken));
         Assert.Equal(DownloadErrorCodes.Transfer, ex.Code);
         Assert.NotNull((await client.GetResponseAsync(s_hello, s_greedy, TestContext.Current.CancellationToken)).FinishReason);
         Assert.Equal(2, loads);
+    }
+
+    // P4-R2 M2: a lasting failure, such as a checksum mismatch, must not cost a full download per request.
+    [Fact]
+    public async Task A_failed_load_is_reported_without_retrying_until_the_back_off_ends()
+    {
+        int loads = 0;
+        using var client = new LazyChatClient(
+            ModelSource.FromFile(_path),
+            null,
+            (_, _, _) =>
+            {
+                Interlocked.Increment(ref loads);
+                return Task.FromException<TernaryModel>(new DownloadException(DownloadErrorCodes.Checksum, "wrong bytes"));
+            },
+            retryAfter: TimeSpan.FromHours(1));
+
+        for (int i = 0; i < 4; i++)
+        {
+            DownloadException ex = await Assert.ThrowsAsync<DownloadException>(() => client.GetResponseAsync(s_hello, s_greedy, TestContext.Current.CancellationToken));
+            Assert.Equal(DownloadErrorCodes.Checksum, ex.Code);
+        }
+
+        Assert.Equal(1, loads);
+    }
+
+    // P4-R1 m3: disposing the client stops a load still running, such as a download.
+    [Fact]
+    public async Task Disposing_while_loading_cancels_the_load()
+    {
+        var seen = new TaskCompletionSource<CancellationToken>();
+        var client = new LazyChatClient(ModelSource.FromFile(_path), null, async (_, _, c) =>
+        {
+            seen.SetResult(c);
+            await Task.Delay(Timeout.Infinite, c);
+            throw new InvalidOperationException("unreachable");
+        });
+
+        Task<ChatResponse> waiting = client.GetResponseAsync(s_hello, s_greedy, TestContext.Current.CancellationToken);
+        CancellationToken token = await seen.Task;
+        Assert.False(token.IsCancellationRequested);
+        client.Dispose();
+        Assert.True(token.IsCancellationRequested);
+        await Assert.ThrowsAnyAsync<Exception>(() => waiting);
     }
 
     [Fact]

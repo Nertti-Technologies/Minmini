@@ -87,9 +87,12 @@ public sealed class TernaryModel : IDisposable, IAsyncDisposable
         {
             return await LoadAsync(path, options, manifest, cancellationToken).ConfigureAwait(false);
         }
-        catch (ModelFileException ex) when (ex.Code == ModelFileErrorCodes.NotInManifest)
+        catch (ModelFileException ex) when (ex.Code != ModelFileErrorCodes.Io)
         {
-            // Only a changed or damaged copy fails here: the file was checked when it was downloaded.
+            // The file was checked when it was downloaded, so any other model-file error means the copy was changed
+            // or damaged since: truncated, emptied, overwritten or edited (P4-R1 M1). Deleting it lets the next load
+            // download it afresh. MN1009 is left alone: the file could not be read at all (permissions, a lock, a
+            // special file), which deleting would not fix and might make worse.
             try
             {
                 File.Delete(path);

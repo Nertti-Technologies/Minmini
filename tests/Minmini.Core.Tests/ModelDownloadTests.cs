@@ -106,6 +106,89 @@ public sealed class ModelDownloadTests : IDisposable
         await Fails(DownloadErrorCodes.Checksum, new FakeNetwork(_ => throw new InvalidOperationException("the network must not be used")));
     }
 
+    // P4-R1 M1: a cached copy damaged so far that it no longer parses is deleted too, so the next load downloads it.
+    [Theory]
+    [InlineData("truncated")]
+    [InlineData("empty")]
+    [InlineData("bad magic")]
+    public async Task A_cached_copy_that_no_longer_parses_is_deleted_and_downloaded_again(string damage)
+    {
+        Directory.CreateDirectory(Path.GetDirectoryName(_cached)!);
+        byte[] damaged = damage switch
+        {
+            "truncated" => _bytes[..(_bytes.Length / 2)],
+            "empty" => [],
+            _ => [(byte)(_bytes[0] ^ 0xFF), .. _bytes[1..]],
+        };
+        await File.WriteAllBytesAsync(_cached, damaged, TestContext.Current.CancellationToken);
+        DownloadException ex = await Fails(DownloadErrorCodes.Checksum, new FakeNetwork(_ => throw new InvalidOperationException("the network must not be used")));
+        Assert.IsType<ModelFileException>(ex.InnerException);
+
+        using TernaryModel model = await Load(new FakeNetwork(_ => Body(_bytes)));
+        Assert.Equal(_bytes, await File.ReadAllBytesAsync(_cached, TestContext.Current.CancellationToken));
+    }
+
+    // P4-R1 M2: a server that accepts the request and never answers is a timed-out transfer, not a hang.
+    [Fact]
+    public async Task A_server_that_never_answers_is_mn5003_after_the_idle_timeout()
+    {
+        using var network = new SilentNetwork();
+        DownloadException ex = await Assert.ThrowsAsync<DownloadException>(() =>
+            TernaryModel.LoadAsync(ModelSource.FromHub("test/tiny"), Options(), _manifest, () => network, TimeSpan.FromMilliseconds(200), CancellationToken.None));
+        Assert.Equal(DownloadErrorCodes.Transfer, ex.Code);
+        Assert.Contains("did not answer", ex.Message, StringComparison.Ordinal);
+    }
+
+    // P4-R1 M3: the handler's own connect timeout is a coded transfer error, not a cancellation the caller never asked for.
+    [Fact]
+    public async Task A_connection_that_never_opens_is_mn5003()
+    {
+        var handler = new SocketsHttpHandler
+        {
+            AllowAutoRedirect = false,
+            ConnectTimeout = TimeSpan.FromMilliseconds(200),
+            ConnectCallback = async (_, c) =>
+            {
+                // Never connects, and opens no socket.
+                await Task.Delay(Timeout.Infinite, c);
+                throw new InvalidOperationException("unreachable");
+            },
+        };
+        DownloadException ex = await Assert.ThrowsAsync<DownloadException>(() =>
+            TernaryModel.LoadAsync(ModelSource.FromHub("test/tiny"), Options(), _manifest, () => handler, TimeSpan.FromSeconds(30), CancellationToken.None));
+        Assert.Equal(DownloadErrorCodes.Transfer, ex.Code);
+    }
+
+    // P4-R2 M1: a body that keeps arriving just inside the idle limit, but too slowly to ever finish, is refused.
+    [Fact]
+    public async Task A_body_that_drips_too_slowly_is_mn5003()
+    {
+        ModelManifestEntry entry = _manifest.FindRepository("test/tiny")!;
+        string destination = ModelCache.PathFor(_cache, entry);
+        var network = new FakeNetwork(_ => new HttpResponseMessage(HttpStatusCode.OK) { Content = new StreamContent(new UnseekableStream(_bytes, dripMilliseconds: 20)) });
+        var downloader = new ModelDownloader(network, TimeSpan.FromMilliseconds(150), minimumBytesPerWindow: 1024);
+        DownloadException ex = await Assert.ThrowsAsync<DownloadException>(() => downloader.DownloadAsync(entry, destination, null, TestContext.Current.CancellationToken));
+        Assert.Equal(DownloadErrorCodes.Transfer, ex.Code);
+        Assert.Contains("too slow", ex.Message, StringComparison.Ordinal);
+        Assert.Empty(Directory.GetFiles(Path.GetDirectoryName(destination)!));
+    }
+
+    // P4-R2 L6: temporary files left by a process that died are removed; one still being written is not.
+    [Fact]
+    public async Task Abandoned_partial_files_are_removed_before_a_download()
+    {
+        Directory.CreateDirectory(Path.GetDirectoryName(_cached)!);
+        string abandoned = $"{_cached}.{Guid.NewGuid():N}.partial";
+        string live = $"{_cached}.{Guid.NewGuid():N}.partial";
+        await File.WriteAllBytesAsync(abandoned, [1, 2, 3], TestContext.Current.CancellationToken);
+        await File.WriteAllBytesAsync(live, [1, 2, 3], TestContext.Current.CancellationToken);
+        File.SetLastWriteTimeUtc(abandoned, DateTime.UtcNow.AddHours(-2));
+
+        using TernaryModel model = await Load(new FakeNetwork(_ => Body(_bytes)));
+        Assert.False(File.Exists(abandoned));
+        Assert.True(File.Exists(live));
+    }
+
     [Fact]
     public async Task An_unknown_repository_is_mn5001_without_the_network()
     {
@@ -314,13 +397,23 @@ public sealed class ModelDownloadTests : IDisposable
     }
 
     // Progress<T> posts to the thread pool; this one records on the reporting thread, so the list is complete on return.
+    // Accepts every request and never answers it.
+    private sealed class SilentNetwork : HttpMessageHandler
+    {
+        protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+        {
+            await Task.Delay(Timeout.Infinite, cancellationToken);
+            throw new InvalidOperationException("unreachable");
+        }
+    }
+
     private sealed class SynchronousProgress(List<ModelDownloadProgress> reports) : IProgress<ModelDownloadProgress>
     {
         public void Report(ModelDownloadProgress value) => reports.Add(value);
     }
 
     // A body of unknown length that can fail or stall part way.
-    private sealed class UnseekableStream(byte[] bytes, int failAfter = -1, int stallAfter = -1, Action? onStall = null) : Stream
+    private sealed class UnseekableStream(byte[] bytes, int failAfter = -1, int stallAfter = -1, Action? onStall = null, int dripMilliseconds = 0) : Stream
     {
         private int _position;
 
@@ -354,6 +447,13 @@ public sealed class ModelDownloadTests : IDisposable
             end = failAfter >= 0 ? Math.Min(end, failAfter) : end;
             end = stallAfter >= 0 ? Math.Min(end, stallAfter) : end;
             int count = Math.Min(Math.Min(buffer.Length, 4096), end - _position);
+            if (dripMilliseconds > 0 && count > 0)
+            {
+                // One byte at a time, each just inside any idle limit: a server holding the download open.
+                await Task.Delay(dripMilliseconds, cancellationToken);
+                count = 1;
+            }
+
             bytes.AsMemory(_position, count).CopyTo(buffer);
             _position += count;
             return count;
