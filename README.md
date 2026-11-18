@@ -257,7 +257,7 @@ Minmini is a runtime; it cannot make a small model smarter. The official 2B mode
 There is nothing to build yet. From Phase 0 onward:
 
 ```text
-git clone https://github.com/isureshsubramanian/Minmini.git
+git clone https://github.com/Nerttiyana-Technologies/Minmini.git
 cd Minmini
 dotnet build
 dotnet test

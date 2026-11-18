@@ -15,9 +15,9 @@
     <!-- Packaging is switched on per project in P4-T05. -->
     <IsPackable>false</IsPackable>
     <Authors>Suresh Subramanian</Authors>
-    <Copyright>Copyright (c) Suresh Subramanian</Copyright>
+    <Copyright>Copyright (c) Nerttiyana Technologies</Copyright>
     <PackageLicenseExpression>Apache-2.0</PackageLicenseExpression>
-    <RepositoryUrl>https://github.com/isureshsubramanian/Minmini</RepositoryUrl>
+    <RepositoryUrl>https://github.com/Nerttiyana-Technologies/Minmini</RepositoryUrl>
     <RepositoryType>git</RepositoryType>
   </PropertyGroup>
 
