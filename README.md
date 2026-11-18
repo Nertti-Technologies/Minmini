@@ -4,7 +4,7 @@ A pure .NET library for running BitNet b1.58 (1.58-bit, ternary-weight) language
 
 *Minmini* (மின்மினி) is Tamil for firefly: small, running on almost no power, and still giving light.
 
-> **Status: design stage.** No usable code or package exists yet. This document describes the design the project is being built to. It is updated at the end of every phase, when that phase's gate has passed. Anything not marked as passed in the table below is a plan, not a feature.
+> **Status: in development, no phase gate passed yet.** Much of version 1 is implemented and tested on synthetic models, and it loads and runs the official model end to end. It has **not** yet passed the parity comparisons against the reference implementation that define correctness here, and the only kernel is the slow scalar one. No package is published. Treat everything below as pre-release: "implemented" means the code and its tests exist; "passed" is reserved for a phase whose gate has passed.
 
 ## Contents
 
@@ -15,15 +15,16 @@ A pure .NET library for running BitNet b1.58 (1.58-bit, ternary-weight) language
 - [Architecture](#architecture)
 - [How inference works](#how-inference-works)
 - [Kernels](#kernels)
-- [Model files](#model-files)
+- [Model files and downloads](#model-files-and-downloads)
 - [Verification](#verification)
 - [Security model](#security-model)
-- [Planned API](#planned-api)
-- [Planned command-line tool](#planned-command-line-tool)
+- [API](#api)
+- [Command-line tool](#command-line-tool)
+- [Error codes](#error-codes)
 - [Platforms](#platforms)
 - [Roadmap](#roadmap)
 - [Out of scope](#out-of-scope)
-- [Known limits of the model](#known-limits-of-the-model)
+- [Known limits](#known-limits)
 - [Building from source](#building-from-source)
 - [Contributing](#contributing)
 - [Licence](#licence)
@@ -31,15 +32,15 @@ A pure .NET library for running BitNet b1.58 (1.58-bit, ternary-weight) language
 
 ## Project status
 
-| Phase | Delivers | Gate |
-| --- | --- | --- |
-| 0. Foundations | Solution skeleton, CI on four platforms, licence checks, golden test data | Not started |
-| 1. Spike | GGUF reader, scalar kernel, first token matching the reference | Not started |
-| 2. Correctness | Tokenizer, KV cache, sampler, generation loop, full parity harness | Not started |
-| 3. Speed | NEON and AVX2 kernels equal to scalar, threading, published benchmarks | Not started |
-| 4. Developer experience | Model download, `IChatClient` adapter, CLI, prerelease package | Not started |
+| Phase | Delivers | State | Gate |
+| --- | --- | --- | --- |
+| 0. Foundations | Solution skeleton, CI on four platforms, licence checks, golden test data | Implemented, except the golden test data from the reference implementation | Not passed |
+| 1. Spike | GGUF reader, scalar kernel, first token matching the reference | Implemented and reviewed; the first-token comparison waits for the golden data | Not passed |
+| 2. Correctness | Tokenizer, KV cache, sampler, generation loop, full parity harness | Implemented and reviewed; the parity runs wait for the golden data | Not passed |
+| 3. Speed | NEON and AVX2 kernels equal to scalar, threading, published benchmarks | Not started | Not passed |
+| 4. Developer experience | Model download, `IChatClient` adapter, CLI, prerelease package | Download, adapter and CLI implemented ahead of order; documentation, package and clean-machine test open | Not passed |
 
-A phase is complete only after a code review, a security review, fixes for their findings, and a gate of automated and manual checks. Packages stay prerelease until all five gates have passed.
+A phase is complete only after a code review, a security review, fixes for their findings, and a gate of automated and manual checks, including the parity comparisons in [Verification](#verification). Packages stay prerelease until all five gates have passed.
 
 ## What Minmini is
 
@@ -55,7 +56,7 @@ A conventional language model stores each weight as a 16- or 32-bit floating-poi
 
 Two consequences matter for a runtime:
 
-- **Size.** Weights pack into 2 bits each. The official model has about 2.4 billion parameters.
+- **Size.** Weights pack into 2 bits each. The official model has about 2.4 billion parameters; its GGUF file is 1,187,801,280 bytes.
 - **Arithmetic.** A matrix-vector product with ternary weights needs no multiplications. Each output is a sum of some activations minus a sum of others; zeros are skipped. With activations quantised to 8-bit integers, the hot loop is integer addition and subtraction, which SIMD instructions do many at a time.
 
 The official model, BitNet b1.58 2B4T, uses 1.58-bit weights with 8-bit activations, rotary position embeddings, squared-ReLU feed-forward activations, sub-layer normalisation, no bias terms, a 128,256-entry vocabulary and a 4,096-token context window.
@@ -66,10 +67,10 @@ These speed and memory benefits only appear in a runtime written for the format.
 
 1. **Correct before fast.** A plain scalar implementation is the ground truth. Optimised code is written only after the scalar pipeline matches the reference implementation, and must then equal the scalar results exactly.
 2. **No native build.** Managed code only. No C++ compiler, no CMake, no per-platform binaries.
-3. **Fail loudly.** A model file with missing metadata or an unexpected tensor format is rejected with a specific error code. There are no silent fallbacks.
-4. **Narrow contracts.** Each part sits behind a small interface so it can be tested, replaced or reused on its own.
-5. **Zero dependencies in the core.** Only the optional `Microsoft.Extensions.AI` adapter references a third-party package.
-6. **Honest numbers.** No speed claim appears here without a published benchmark naming hardware, thread count and method.
+3. **Fail loudly.** A model file with missing metadata or an unexpected tensor format, an option the model cannot honour, or a message it cannot read is rejected with a specific error code. There are no silent fallbacks.
+4. **Narrow contracts.** Each part sits behind a small interface so it can be tested on its own.
+5. **Zero dependencies in the core.** Only the optional `Minmini.Extensions.AI` adapter references third-party packages.
+6. **Honest numbers.** No speed claim appears here without a published benchmark naming hardware, thread count and method. There is none yet.
 
 ## Architecture
 
@@ -85,90 +86,115 @@ graph TD
     Tokenizer --> Gguf
 ```
 
-| Project | Responsibility | Main contract |
-| --- | --- | --- |
-| `Minmini.Gguf` | Parses and validates model files; maps tensors read-only | `IModelFile` |
-| `Minmini.Tokenizer` | Byte-pair tokenizer and chat template, built from file metadata | `ITokenizer` |
-| `Minmini.Kernels` | Ternary matrix products: scalar, ARM64 NEON, x86 AVX2 | `ITernaryKernel` |
-| `Minmini.Core` | Forward pass, KV cache, sampler, generation loop | `TernaryModel`, `ISampler` |
-| `Minmini.Extensions.AI` | `IChatClient` adapter and dependency-injection registration | none of its own |
-| `Minmini.Cli` | `run`, `bench` and `verify` commands | command line |
+| Project | Responsibility | Main contract | State |
+| --- | --- | --- | --- |
+| `Minmini.Gguf` | Parses and validates model files; reads tensors with positioned reads | `IModelFile`, `MinminiException` | Implemented |
+| `Minmini.Tokenizer` | Byte-pair tokenizer and chat format, built from file metadata | `ITokenizer` | Implemented |
+| `Minmini.Kernels` | Ternary matrix products: scalar now; ARM64 NEON and x86 AVX2 in Phase 3 | `ITernaryKernel` | Scalar implemented |
+| `Minmini.Core` | Forward pass, KV cache, sampler, generation loop, model download and cache | `TernaryModel` | Implemented |
+| `Minmini.Extensions.AI` | `IChatClient` adapter and dependency-injection registration | extension methods | Implemented |
+| `Minmini.Cli` | `run`, `verify` and `bench` commands | command line | Implemented |
+
+The core project's public types are in the namespace `Minmini`; the other projects use their project name as the namespace. The tokenizer and sampler are not extension points in version 1: `ITokenizer` lets you use the built-in tokenizer, not supply another, and the sampler is internal. Both can be opened later without breaking callers.
 
 Engineering rules that apply across the code base:
 
 - **Target frameworks:** `net10.0` and `net11.0`, with the SDK pinned in `global.json`.
-- **Nullable reference types** enabled; warnings are errors.
-- **Async:** generation is CPU-bound. It runs on dedicated worker threads and is exposed as `IAsyncEnumerable<T>` with a `CancellationToken` checked on every token, so a caller's thread-pool threads are never blocked.
-- **Unsafe code:** `unsafe` blocks and hardware intrinsics are confined to `Minmini.Kernels`. This is the project's one deliberate tight coupling, to CPU instruction sets, and each kernel file documents what it depends on and why.
-- **Errors:** explicit exception types carrying stable codes with an `MN` prefix.
+- **Nullable reference types** enabled; warnings are errors, including the code-analysis rules for `ConfigureAwait` and cancellation-token forwarding.
+- **Async:** generation and loading are CPU-bound. They run on dedicated worker threads, never on a caller's thread-pool thread, and generation is exposed as `IAsyncEnumerable<T>` with a `CancellationToken` checked on every token.
+- **Unsafe code:** `unsafe` blocks and hardware intrinsics are confined to `Minmini.Kernels`. This is the project's one deliberate tight coupling, to CPU instruction sets, and each kernel file documents what it depends on and why. Tests enforce the project boundaries, including this one.
+- **Errors:** explicit exception types deriving from `MinminiException`, each carrying a stable code with an `MN` prefix. See [Error codes](#error-codes).
 
 ## How inference works
 
 Generating one token follows the standard decoder-only transformer path, with ternary linear layers:
 
-1. **Tokenise.** The prompt is rendered through the model's chat template and encoded to token IDs with a byte-pair tokenizer built from the vocabulary stored in the model file. Special-token text inside user content is encoded as plain text, so it cannot act as a control token.
+1. **Tokenise.** The conversation is rendered through the model's chat format and encoded to token IDs with a byte-pair tokenizer built from the vocabulary stored in the model file. Special-token text inside user content is encoded as plain text, so it cannot act as a control token.
 2. **Embed.** Token IDs index the embedding table, which is not a ternary layer.
 3. **Transformer blocks.** Each block applies normalisation, self-attention with rotary position embeddings, and a feed-forward network. Every linear layer inside a block is a ternary layer:
    - the input activations are scaled and quantised to 8-bit integers;
-   - the ternary kernel computes the integer matrix-vector product;
+   - the ternary kernel computes the exact integer matrix-vector product;
    - the result is rescaled to floating point using the layer's stored weight scale and the activation scale.
-4. **KV cache.** Attention keys and values for earlier positions are cached, so each new token costs one pass over one position.
-5. **Output.** A final normalisation and projection produce logits over the vocabulary.
-6. **Sample.** The sampler picks the next token: greedy, or temperature with top-k, top-p and repetition penalty, with a seed for reproducibility.
+4. **KV cache.** Attention keys and values for earlier positions are cached in half precision, as the reference keeps them. Storage grows with the tokens processed rather than being sized for the full context up front, and a position counts only once every block has written it, so a token that fails part way leaves the cache unchanged.
+5. **Output.** A final normalisation and a projection through the embedding table produce logits over the vocabulary.
+6. **Sample.** The sampler picks the next token: greedy at temperature 0, otherwise top-k, softmax at the temperature, then top-p, with an optional repetition penalty and a seed for reproducibility. Ties always go to the lower token ID, so a seed gives the same tokens on every platform. The repetition penalty looks at text tokens only, so the prompt's control tokens do not make ending a reply less likely.
 
-The loop repeats until an end-of-sequence token, the token limit, or cancellation.
+The loop repeats until the model produces any control token (which is never returned as text), the token limit, or cancellation. If the context fills during a reply, every token so far is delivered and then MN4002 is raised.
 
 ## Kernels
 
 The kernel is the only performance-critical component: it computes `y = W·x` where `W` is ternary and `x` is a vector of 8-bit activations.
 
-- **Format.** The first supported weight format is I2_S, which packs each ternary weight into 2 bits alongside a per-tensor scale. The exact bit layout is confirmed against the reference implementation in Phase 1 and will be documented here once verified.
-- **Scalar kernel.** A straightforward loop. It is the specification for every other kernel and the permanent fallback.
-- **SIMD kernels.** ARM64 NEON first, then x86 AVX2, written with `System.Runtime.Intrinsics`. They unpack weights and accumulate many products per instruction.
+- **Format.** The supported weight format is I2_S, which packs each ternary weight into 2 bits alongside a per-tensor scale. Every 2-bit code is validated once when the model loads. The exact bit layout will be documented here when the Phase 1 gate confirms it against the reference.
+- **Scalar kernel (implemented).** A straightforward loop with an exact 32-bit integer accumulator, whose worst-case bound is stated in the code and tested at that bound. It is the specification for every other kernel and the permanent fallback. It is slow; it exists to be right.
+- **SIMD kernels (Phase 3).** ARM64 NEON first, then x86 AVX2, written with `System.Runtime.Intrinsics`.
 - **Exact equality.** The arithmetic is integer, so there is no rounding tolerance: a SIMD kernel must return bit-for-bit the same result as the scalar kernel for all inputs, including maximum activation values and lengths that are not a multiple of the vector width.
-- **Overflow.** Accumulator widths are justified with a worst-case bound in the code and tested at that bound.
-- **Selection.** CPU features are detected once when a model loads. The chosen kernel is reported to the caller; CPUs with neither NEON nor AVX2 use the scalar kernel.
+- **Selection (Phase 3).** CPU features will be detected once when a model loads, and the chosen kernel is reported in `ModelInfo.Kernel`. CPUs with neither NEON nor AVX2 use the scalar kernel.
 
 Lookup-table kernels (TL1, TL2) are not part of version 1.
 
-## Model files
+## Model files and downloads
 
-Minmini reads GGUF files. A model file is treated as untrusted input:
+Minmini reads GGUF files and treats every model file as untrusted input:
 
-- Magic, version, tensor and metadata counts, offsets and sizes are validated against the file length before anything is allocated or mapped.
-- Metadata strings and arrays have size limits.
-- Tensor data is memory-mapped read-only.
-- A tensor in an unexpected format, or missing tokenizer or template metadata, is an error with a specific code.
+- Magic, version, tensor and metadata counts, offsets and sizes are validated against the file length before anything is allocated or read. The header and metadata together have a 64 MiB budget, and metadata strings and arrays have size caps.
+- Files are opened read-only, and tensors are read with positioned reads, not a memory mapping. Pipes and devices are refused before opening, so loading cannot hang on them.
+- F32 and F16 values must be finite and I2_S scales within range. A tensor in an unexpected format, or missing tokenizer metadata, is an error with a specific code.
+- Every file must match an entry in a manifest shipped with Minmini, by length and SHA-256. The file is read once, in a single pass, and the SHA-256 is computed over exactly the bytes that were parsed and loaded, so a file changed during loading cannot pass under another file's entry.
 
-Model weights are **not** distributed with Minmini. They are downloaded on first use, over HTTPS from an allow-listed host, into a per-user cache, and checked against a SHA-256 manifest shipped in the package. A checksum mismatch deletes the file and fails. Supplying a local file path always works without network access.
+Model weights are **not** distributed with Minmini. A hub model is downloaded on first use into a per-user cache:
 
-Version 1 supports the official BitNet b1.58 2B4T model. Other models are added one at a time, each with a manifest entry and parity tests.
+| Platform | Default cache |
+| --- | --- |
+| macOS | `~/Library/Caches/Minmini` |
+| Linux | `$XDG_CACHE_HOME/minmini`, else `~/.cache/minmini` |
+| Windows | `%LOCALAPPDATA%\Minmini\Cache` |
+
+- The download address is built only from the manifest entry (repository, a pinned revision and the file name), never from caller text.
+- Redirects are followed by hand, at most five, and every hop must be HTTPS on the default port to `huggingface.co`, a subdomain of it, or a host under `hf.co`, which is where the hub's content delivery hosts sit. Anything else is refused before connecting (MN5002).
+- The bytes go to a temporary file in the cache, never beyond the manifest length, and are hashed as they arrive. A matching file is renamed into place; any mismatch deletes it (MN5004). Error messages name hosts, never full URLs, because delivery URLs carry signed query strings.
+- A cached model loads without network access, and its SHA-256 is checked again on every load. A damaged cached copy is deleted and reported, not silently fetched again.
+- A local file path never touches the network.
+
+The supported model is the official BitNet b1.58 2B4T GGUF, `microsoft/bitnet-b1.58-2B-4T-gguf`. Other models are added one at a time, each with a manifest entry and parity tests.
 
 ## Verification
 
-No release is published unless three independent comparisons pass on every supported platform:
+Correctness is defined by three independent comparisons, which must pass on every supported platform before a release:
 
-1. **SIMD against scalar.** Exact equality of kernel outputs.
+1. **SIMD against scalar.** Exact equality of kernel outputs (Phase 3).
 2. **Minmini against the reference implementation.** For fixed prompts with greedy decoding, the token sequences must be identical, and logits must agree within a stated tolerance.
-3. **Minmini against the full-precision master weights.** Logits are compared with the model's full-precision reference, which catches an error that two ternary implementations might share.
+3. **Minmini against the model's bf16 weights.** Logits are compared with an independent implementation run from the published bf16 weights, which catches an error that two ternary implementations might share.
 
-The tokenizer is checked separately against the model's official tokenizer over a multilingual text corpus. Malformed-file tests cover truncated files, bad offsets, oversized counts and wrong tensor types.
+The harnesses for comparisons 2 and 3 exist. The golden data they compare against is captured from the reference implementation on a separate machine and kept outside the repository; until it is captured, those tests are skipped, and **a skipped parity test does not count as a pass at a gate**. The tolerances in the harness are estimates until they are replaced with measured values at the Phase 2 gate.
 
-Continuous integration runs every test on both target frameworks on Windows x64, Linux x64 and Linux ARM64 for every push. macOS ARM64 joins in runs started by hand, and every phase gate requires one run that is green on all four platforms.
+What is tested today, on synthetic models built in the tests:
+
+- The forward pass against an independent double-precision implementation, and the generation loop against the forward pass and sampler run by hand.
+- The tokenizer against the official tokenizer's output over a multilingual corpus.
+- Malformed files: truncated files, bad offsets, oversized counts, wrong tensor types, and random corruption.
+- The download path against a simulated network: redirects, refused hosts, wrong and partial bodies, stalls and cancellation.
+- The `IChatClient` adapter and the command-line tool, in process.
+- That the catalogue of error codes never changes meaning, and that project dependencies follow the architecture.
+
+Continuous integration runs every test on both target frameworks on Windows x64, Linux x64 and Linux ARM64 for every push, and checks that no private file, model file or secret is tracked and that the third-party notices are current. macOS ARM64 joins in runs started by hand, and every phase gate requires a run that is green on all four platforms.
 
 ## Security model
 
-- **Untrusted model files:** strict validation and read-only mapping, as described above.
-- **Downloads:** HTTPS only, allow-listed host, checksum verification, redirects to other hosts refused, paths confined to the cache directory.
-- **Privacy:** prompts and completions are never logged and never sent anywhere. Minmini has no telemetry. Diagnostic logs contain the model name, kernel, token counts and timings only.
-- **Prompt handling:** user text cannot inject control tokens.
-- **Supply chain:** the core has no third-party dependencies. Every dependency's licence is recorded, and a third-party notices file ships in each package.
+- **Untrusted model files:** strict validation, read-only positioned reads and the manifest check, as described above.
+- **Downloads:** HTTPS only, hub hosts only, at most five checked redirects, length and SHA-256 verification, and paths confined to the cache folder. On Unix, cache folders Minmini creates are accessible only to the current user.
+- **Privacy:** prompts and completions are never logged and never sent anywhere. Minmini has no telemetry. `ChatTurn` and `GeneratedToken` print their length, not their text, so logging one never logs what was said. The command-line benchmark report shows the prompt's length, not its text.
+- **Error messages** never contain prompt or completion text. They may contain local file paths (for example in MN1009), which can include a user name; treat them accordingly before logging them or sending them anywhere.
+- **Prompt handling:** user text cannot inject control tokens, and control tokens the model generates are never returned as text.
+- **Supply chain:** the core has no third-party dependencies. Every dependency's licence is recorded before it is added, and a generated third-party notices file ships with each package.
 
-To report a vulnerability, please open a private security advisory on this repository instead of a public issue.
+To report a vulnerability, please contact the maintainers privately instead of opening a public issue. A security policy and private vulnerability reporting will be enabled when the repository becomes public.
 
-## Planned API
+## API
 
-Proposed shape; names may change before Phase 4.
+Implemented, not yet released; names may still change before the first prerelease.
+
+### Chat through `Microsoft.Extensions.AI`
 
 ```csharp
 using Microsoft.Extensions.AI;
@@ -176,62 +202,137 @@ using Minmini;
 
 await using TernaryModel model = await TernaryModel.LoadAsync(
     ModelSource.FromHub("microsoft/bitnet-b1.58-2B-4T-gguf"),
-    new ModelOptions { ContextTokens = 4096, Threads = 8 },
+    new ModelOptions { ContextTokens = 4096 },
     cancellationToken);
 
 IChatClient chat = model.AsChatClient();
 
 await foreach (ChatResponseUpdate update in chat.GetStreamingResponseAsync(
     "Summarise in one sentence: delivery within 30 days of order, FOB destination.",
-    cancellationToken: cancellationToken))
+    new ChatOptions { Temperature = 0f, MaxOutputTokens = 64 },
+    cancellationToken))
 {
     Console.Write(update.Text);
 }
 ```
 
-Registration with dependency injection and a lower-level token-streaming API on `TernaryModel` are also planned.
+The adapter maps `Instructions`, `Temperature`, `TopP`, `TopK`, `Seed` and `MaxOutputTokens`. Any other option that is set (tools, JSON output, stop sequences, frequency or presence penalties, a different model ID, and so on) is refused with MN4001 rather than ignored. Messages must be text with the system, user or assistant role; anything else is MN4004. The final update carries the finish reason (`Stop` or `Length`) and the output token count. The client does not own the model: dispose the model, not the client.
 
-## Planned command-line tool
+### Dependency injection
 
-Proposed output. The timings shown are illustrative, not measurements.
+```csharp
+// Loads (and if needed downloads) the model on the first request; registration never blocks.
+services.AddMinmini(ModelSource.FromHub("microsoft/bitnet-b1.58-2B-4T-gguf"));
+
+// Or register a model you have already loaded.
+services.AddMinmini(model);
+```
+
+The lazily loading client loads once even when several requests arrive together. A caller that cancels stops waiting without stopping the load, and a failed load is tried again by the next request. The container disposes the client, which disposes the model, even if it is still loading.
+
+### Token stream
+
+```csharp
+await foreach (GeneratedToken token in model.GenerateAsync(
+    [new ChatTurn(ChatTurnRole.System, "Answer in one word."), new ChatTurn(ChatTurnRole.User, "Capital of France?")],
+    new GenerationOptions { Sampling = SamplingOptions.Greedy, MaxTokens = 16 },
+    cancellationToken))
+{
+    Console.Write(token.Text);
+}
+```
+
+| Type | Members |
+| --- | --- |
+| `TernaryModel` | `LoadAsync(string path, …)`, `LoadAsync(ModelSource source, …)`, `GenerateAsync`, `Info`, `Tokenizer`, `Dispose`, `DisposeAsync` |
+| `ModelSource` | `FromFile(path)`, `FromHub(repository)` |
+| `ModelOptions` | `ContextTokens` (default: the model's), `CacheDirectory` (default: the per-user cache), `DownloadProgress` |
+| `GenerationOptions` | `Sampling`, `MaxTokens` (default 512) |
+| `SamplingOptions` | `Temperature` 0.8, `TopK` 40, `TopP` 0.95, `RepetitionPenalty` 1 (off), `RepetitionWindow` 64, `Seed`; `SamplingOptions.Greedy` |
+| `ModelInfo` | `Name`, `Kernel`, `ContextTokens`, `VocabularySize` |
+| `GeneratedToken` | `Id`, `Text` |
+
+Several generations can run at once on one model; each holds a worker thread and its own KV cache, so hosts serving many users should limit how many run together. Disposing the model refuses new generations and releases its weights once the generations already running have finished, even if the model object is kept.
+
+## Command-line tool
+
+`minmini` is a .NET tool (package `Minmini.Cli`, not yet published). The reply goes to standard output; status and timings go to standard error, so a reply can be piped on its own.
 
 ```text
-$ minmini run -m microsoft/bitnet-b1.58-2B-4T-gguf -p "Summarise in one sentence: ..."
-
-model     bitnet-b1.58-2B-4T   format I2_S
+$ minmini run -m microsoft/bitnet-b1.58-2B-4T-gguf -p "What is the capital of France? Answer in one word." --temperature 0
+model     BitNet b1.58 2B4T   format I2_S   context 4096 tokens
 verify    sha256 ok   metadata ok
-kernel    neon-i2s   threads 8   fallback scalar
+kernel    scalar
+Paris
 
-The supplier must deliver to the buyer's location within 30 days of
-receiving the order.
-
-output    19 tokens    0.80 s   (23.8 tok/s)
+output    1 token    … s   (first token after … s)
 ```
 
 ```text
 $ minmini verify -m ./broken-model.gguf
-
-error MN1004: tensor 'blk.3.attn_q.weight' declares type F16, expected I2_S.
-              No fallback was attempted.
+error MN1007: metadata key 'general.architecture' is missing. The file is not a complete model; download or convert it again.
 ```
 
-- `run` generates text from a prompt.
-- `bench` measures tokens per second and reports hardware, kernel and thread count.
-- `verify` validates a model file and its checksum without running it.
+| Command | Does |
+| --- | --- |
+| `run -m <model> -p <prompt>` | Generates a reply. Options: `--system`, `--max-tokens`, `--temperature`, `--top-k`, `--top-p`, `--seed`, `--context`, `--cache`, `-q`/`--quiet`. |
+| `verify -m <model>` | Checks a model completely: structure, metadata, every tensor and the SHA-256. Downloads a hub model first if it is not cached. |
+| `bench -m <model>` | Times greedy generation following the project's benchmark method: warm-up runs discarded, then median, min, max and spread of time to first token, generation speed and peak memory, with the machine and command line. Options: `--prompt`, `--max-tokens`, `--runs` (default 10), `--warmup` (default 1). Prompt speed and kernel speed are not measured yet. |
+
+`-m` takes a file path or a hub repository; an existing file always wins. Exit codes: 0 success, 1 a Minmini error (its code is printed), 64 a wrong command line, 130 cancelled.
+
+## Error codes
+
+Every error a user can cause has a stable code; a code never changes meaning once released. Catch `MinminiException` and read `Code`.
+
+| Code | Meaning |
+| --- | --- |
+| MN1001 | Not a GGUF file: wrong magic bytes, or too short to hold a header |
+| MN1002 | Unsupported GGUF version or byte order |
+| MN1003 | A count, length or size exceeds its cap or the bytes left in the file |
+| MN1004 | A tensor has an unexpected type |
+| MN1005 | A tensor is missing, duplicated, unexpected, or has the wrong shape |
+| MN1006 | A tensor offset is misaligned, out of bounds, overlapping, or leaves a gap |
+| MN1007 | A metadata key is missing, malformed, duplicated, of the wrong type, or out of range |
+| MN1008 | The model architecture is not supported |
+| MN1009 | The file could not be opened or read; the message includes the operating system's reason and the path |
+| MN1010 | Tensor data holds a value its format does not allow, such as an invalid ternary code or scale |
+| MN1011 | A valid model file, but not one Minmini supports: its size or SHA-256 matches no manifest entry |
+| MN2001 | The tokenizer family is not byte-level BPE |
+| MN2002 | The pre-tokenizer is missing, unknown, or disagrees with the manifest |
+| MN2003 | The vocabulary or merges cannot form a working tokenizer |
+| MN2004 | No known chat format, or the vocabulary lacks its control tokens |
+| MN4001 | An option is outside its range, or a chat option the model cannot honour is set |
+| MN4002 | The conversation does not fit in the context; tokens generated before it filled have been delivered |
+| MN4003 | The model produced a logit that is not a finite number |
+| MN4004 | A chat message holds something a text-only model cannot use (image, audio, tool call or result, other role) |
+| MN5001 | The repository is not in the shipped manifest |
+| MN5002 | A download was sent somewhere Minmini will not go, or redirected more than five times |
+| MN5003 | The transfer failed: error status, connection failure, or a stall |
+| MN5004 | The bytes received, or a cached copy, do not match the manifest; the bad file was deleted |
+| MN5005 | The cache folder could not be created, written or resolved |
+
+MN3xxx is reserved for the Phase 3 kernels.
 
 ## Platforms
 
-| | Planned for version 1 |
-| --- | --- |
-| Frameworks | .NET 10, .NET 11 |
-| Operating systems | Windows, Linux, macOS |
-| CPU, optimised | ARM64 with NEON; x86-64 with AVX2 |
-| CPU, fallback | Any CPU .NET supports, using the scalar kernel |
-| GPU, NPU | Not supported |
+| | Version 1 target | Today |
+| --- | --- | --- |
+| Frameworks | .NET 10, .NET 11 | Both, tested in CI |
+| Operating systems | Windows, Linux, macOS | Tests green on Windows x64, Linux x64, Linux ARM64 and macOS ARM64 |
+| CPU, optimised | ARM64 with NEON; x86-64 with AVX2 | Not yet (Phase 3) |
+| CPU, fallback | Any CPU .NET supports, using the scalar kernel | Scalar kernel on all platforms |
+| GPU, NPU | Not supported | Not supported |
 
 ## Roadmap
 
-Version 1 is the five phases in [Project status](#project-status). Candidates for later releases, each subject to its own design decision:
+Version 1 is the five phases in [Project status](#project-status). Next:
+
+- Capture the golden data from the reference implementation and run the parity comparisons; pass the gates for Phases 0 to 2.
+- Phase 3: NEON and AVX2 kernels equal to scalar, multi-threaded matrix products, faster prompt processing, and published benchmarks.
+- Phase 4: documentation, package metadata and the first prerelease, and a clean-machine test on Windows, macOS and Linux.
+
+Candidates for later releases, each subject to its own design decision:
 
 - OpenAI-compatible HTTP server
 - Embedding models and `IEmbeddingGenerator`
@@ -248,13 +349,19 @@ Version 1 is the five phases in [Project status](#project-status). Candidates fo
 - GPU or NPU back ends
 - A chat user interface
 
-## Known limits of the model
+## Known limits
+
+Of Minmini today:
+
+- **Correctness is not yet proven.** The parity comparisons against the reference have not run. Output on the official model looks right in manual checks, but that is not the standard this project uses.
+- **Slow.** Only the scalar kernel exists, prompts are processed one position at a time, and matrix products are single-threaded. No speed figures are published until Phase 3 benchmarks them properly.
+- **No package yet.** Build from source.
+
+Of the model:
 
 Minmini is a runtime; it cannot make a small model smarter. The official 2B model has a 4,096-token context window, is primarily an English model, and can repeat itself or state things that are wrong. It suits narrow tasks such as classification, extraction and short summaries far better than open-ended reasoning. Evaluate it on your own task before relying on it.
 
 ## Building from source
-
-There is nothing to build yet. From Phase 0 onward:
 
 ```text
 git clone https://github.com/Nerttiyana-Technologies/Minmini.git
@@ -263,11 +370,13 @@ dotnet build
 dotnet test
 ```
 
-Requirements: the .NET SDK version pinned in `global.json`, plus the .NET 10 runtime so the `net10.0` tests can run (the .NET 11 SDK carries only the .NET 11 runtime). Nothing else.
+Requirements: the .NET SDK version pinned in `global.json`, plus the .NET 10 runtime so the `net10.0` tests can run (the .NET 11 SDK carries only the .NET 11 runtime). Nothing else; the tests build their own small synthetic models and never download the real one.
+
+The parity tests need the golden data, which is not in the repository; without it they are skipped.
 
 ## Contributing
 
-The project is not yet open for code contributions because the foundations are still being laid. Issues and discussion are welcome.
+The project is not yet open for code contributions. Issues and discussion are welcome.
 
 When contributions open:
 
@@ -277,8 +386,8 @@ When contributions open:
 
 ## Licence
 
-Licensed under the [Apache License 2.0](LICENSE).
+Licensed under the [Apache License 2.0](LICENSE). Third-party notices are in [THIRD-PARTY-NOTICES.txt](THIRD-PARTY-NOTICES.txt), which is generated from the dependencies the shipped projects actually contain.
 
 ## Acknowledgements
 
-Minmini is an independent project and is not affiliated with Microsoft. It runs models from the BitNet b1.58 family published by Microsoft Research, and its kernel design follows the approach of the MIT-licensed reference implementation, [microsoft/BitNet](https://github.com/microsoft/BitNet). Third-party notices ship with each release.
+Minmini is an independent project and is not affiliated with Microsoft. It runs models from the BitNet b1.58 family published by Microsoft Research, and its kernel design follows the approach of the MIT-licensed reference implementation, [microsoft/BitNet](https://github.com/microsoft/BitNet).
