@@ -79,7 +79,7 @@ internal sealed class ModelDownloader(HttpMessageHandler handler, TimeSpan idleT
         using HttpResponseMessage _ = response;
         if (response.Content.Headers.ContentLength is long declared && declared != entry.Length)
         {
-            throw Mismatch($"{host} offers {declared} bytes, but the model is {entry.Length} bytes");
+            throw Mismatch($"{host} offers {declared} bytes, but the model is {entry.Length} bytes", written: false);
         }
 
         string temporary = $"{destination}.{Guid.NewGuid():N}.partial";
@@ -255,8 +255,9 @@ internal sealed class ModelDownloader(HttpMessageHandler handler, TimeSpan idleT
         return Convert.ToHexStringLower(hash.GetHashAndReset());
     }
 
-    private static DownloadException Mismatch(string what) =>
-        new(DownloadErrorCodes.Checksum, $"{what}, so it is not the file the manifest names. It was deleted; try again.");
+    // P4-R1 n7: "deleted" only when something was written; a size refused up front never reached the disk.
+    private static DownloadException Mismatch(string what, bool written = true) =>
+        new(DownloadErrorCodes.Checksum, $"{what}, so it is not the file the manifest names. {(written ? "It was deleted; try" : "Nothing was saved; try")} again.");
 
     // Host and scheme only: hub CDN addresses carry signed query strings that do not belong in messages or logs.
     private static string Describe(Uri uri) => uri.IsAbsoluteUri ? $"{uri.Scheme}://{uri.IdnHost}{(uri.IsDefaultPort ? "" : $":{uri.Port}")}" : "a relative address";

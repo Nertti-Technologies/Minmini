@@ -79,8 +79,13 @@ public sealed class TernaryModel : IDisposable, IAsyncDisposable
         string path = ModelCache.PathFor(options.CacheDirectory, entry);
         if (!File.Exists(path))
         {
-            using HttpMessageHandler handler = createHandler();
-            await new ModelDownloader(handler, idleTimeout).DownloadAsync(entry, path, options.DownloadProgress, cancellationToken).ConfigureAwait(false);
+            // A second load of the same model waits here for the first one's download, then finds the file.
+            using FileStream held = await ModelCache.LockAsync(path, cancellationToken).ConfigureAwait(false);
+            if (!File.Exists(path))
+            {
+                using HttpMessageHandler handler = createHandler();
+                await new ModelDownloader(handler, idleTimeout).DownloadAsync(entry, path, options.DownloadProgress, cancellationToken).ConfigureAwait(false);
+            }
         }
 
         try
@@ -95,6 +100,8 @@ public sealed class TernaryModel : IDisposable, IAsyncDisposable
             // special file), which deleting would not fix and might make worse.
             try
             {
+                // Under the lock, so a download another load has just started is not deleted with it.
+                using FileStream held = await ModelCache.LockAsync(path, CancellationToken.None).ConfigureAwait(false);
                 File.Delete(path);
             }
             catch (Exception deleteError) when (deleteError is IOException or UnauthorizedAccessException)

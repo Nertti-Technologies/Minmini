@@ -6,12 +6,25 @@ using Minmini.Cli;
 Console.OutputEncoding = Encoding.UTF8;
 
 using var cancel = new CancellationTokenSource();
-Console.CancelKeyPress += (_, e) =>
+ConsoleCancelEventHandler onCancel = (_, e) =>
 {
-    // Let the command stop cleanly and report exit code 130, instead of the runtime killing the process.
-    e.Cancel = true;
-    cancel.Cancel();
+    // The first Ctrl+C lets the command stop cleanly and report exit code 130; a second one, if a step is slow to
+    // stop, is left to the runtime, which ends the process at once.
+    if (!cancel.IsCancellationRequested)
+    {
+        e.Cancel = true;
+        cancel.Cancel();
+    }
 };
 
-var commandLine = new CommandLine((source, options, cancellationToken) => TernaryModel.LoadAsync(source, options, cancellationToken), Console.Out, Console.Error);
-return await commandLine.RunAsync(args, cancel.Token).ConfigureAwait(false);
+Console.CancelKeyPress += onCancel;
+try
+{
+    var commandLine = new CommandLine((source, options, cancellationToken) => TernaryModel.LoadAsync(source, options, cancellationToken), Console.Out, Console.Error);
+    return await commandLine.RunAsync(args, cancel.Token).ConfigureAwait(false);
+}
+finally
+{
+    // Removed before the source is disposed, so a late Ctrl+C cannot touch a disposed source.
+    Console.CancelKeyPress -= onCancel;
+}

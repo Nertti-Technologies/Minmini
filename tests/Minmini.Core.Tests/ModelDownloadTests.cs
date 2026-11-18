@@ -50,9 +50,13 @@ public sealed class ModelDownloadTests : IDisposable
         Assert.Equal(code, ex.Code);
         Assert.DoesNotContain("secret-signature", ex.Message, StringComparison.Ordinal);
         Assert.False(File.Exists(_cached));
-        Assert.Empty(Directory.Exists(_cache) ? Directory.GetFiles(_cache, "*", SearchOption.AllDirectories) : []);
+        Assert.Empty(CacheFiles());
         return ex;
     }
+
+    // Files in the cache other than the per-model lock files, which are kept on purpose (P4-R3b).
+    private string[] CacheFiles() =>
+        Directory.Exists(_cache) ? [.. Directory.GetFiles(_cache, "*", SearchOption.AllDirectories).Where(f => !f.EndsWith(".lock", StringComparison.Ordinal))] : [];
 
     [Fact]
     public async Task A_hub_model_downloads_through_the_cdn_redirect_into_the_cache_and_loads()
@@ -64,7 +68,7 @@ public sealed class ModelDownloadTests : IDisposable
         Assert.Equal("Tiny test model", model.Info.Name);
         Assert.Equal([Origin, Cdn], network.Requests);
         Assert.Equal(_bytes, await File.ReadAllBytesAsync(_cached, TestContext.Current.CancellationToken));
-        Assert.Equal([_cached], Directory.GetFiles(_cache, "*", SearchOption.AllDirectories));
+        Assert.Equal([_cached], CacheFiles());
         Assert.Equal(new ModelDownloadProgress(_bytes.Length, _bytes.Length), reports[^1]);
     }
 
@@ -257,13 +261,17 @@ public sealed class ModelDownloadTests : IDisposable
     {
         byte[] other = (byte[])_bytes.Clone();
         other[100] ^= 0x01;
-        await Fails(DownloadErrorCodes.Checksum, new FakeNetwork(_ => Body(other)));
+        DownloadException ex = await Fails(DownloadErrorCodes.Checksum, new FakeNetwork(_ => Body(other)));
+        Assert.Contains("It was deleted", ex.Message, StringComparison.Ordinal);
     }
 
     [Fact]
     public async Task A_declared_length_other_than_the_manifests_is_mn5004()
     {
-        await Fails(DownloadErrorCodes.Checksum, new FakeNetwork(_ => Body([.. _bytes, 0])));
+        DownloadException ex = await Fails(DownloadErrorCodes.Checksum, new FakeNetwork(_ => Body([.. _bytes, 0])));
+
+        // P4-R1 n7: refused before anything was written, so the message does not claim a deletion.
+        Assert.Contains("Nothing was saved", ex.Message, StringComparison.Ordinal);
     }
 
     [Theory]
@@ -307,7 +315,7 @@ public sealed class ModelDownloadTests : IDisposable
         var network = new FakeNetwork(_ => new HttpResponseMessage(HttpStatusCode.OK) { Content = new StreamContent(new UnseekableStream(_bytes, stallAfter: 1000)) });
         DownloadException ex = await Assert.ThrowsAsync<DownloadException>(() => Load(network, idle: TimeSpan.FromMilliseconds(200)));
         Assert.Equal(DownloadErrorCodes.Transfer, ex.Code);
-        Assert.Empty(Directory.GetFiles(_cache, "*", SearchOption.AllDirectories));
+        Assert.Empty(CacheFiles());
     }
 
     [Fact]
@@ -316,7 +324,7 @@ public sealed class ModelDownloadTests : IDisposable
         using var cancel = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
         var network = new FakeNetwork(_ => new HttpResponseMessage(HttpStatusCode.OK) { Content = new StreamContent(new UnseekableStream(_bytes, stallAfter: 1000, onStall: cancel.Cancel)) });
         await Assert.ThrowsAnyAsync<OperationCanceledException>(() => Load(network, cancellationToken: cancel.Token));
-        Assert.Empty(Directory.GetFiles(_cache, "*", SearchOption.AllDirectories));
+        Assert.Empty(CacheFiles());
     }
 
     [Fact]
@@ -375,6 +383,118 @@ public sealed class ModelDownloadTests : IDisposable
         const UnixFileMode OwnerOnly = UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute;
         Assert.Equal(OwnerOnly, File.GetUnixFileMode(root));
         Assert.Equal(OwnerOnly, File.GetUnixFileMode(Path.Combine(root, "models")));
+    }
+
+    // P4-R3a (decision 45): the folder holding the files must not be writable by others or a symbolic link.
+    [Theory]
+    [InlineData("group-writable")]
+    [InlineData("other-writable")]
+    [InlineData("symlink")]
+    public async Task An_unsafe_models_folder_is_refused_on_unix(string kind)
+    {
+        if (OperatingSystem.IsWindows())
+        {
+            Assert.Skip("Unix file modes and links only.");
+            return;
+        }
+
+        string models = Path.Combine(_cache, "models");
+        const UnixFileMode Owner = UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute;
+        if (kind == "symlink")
+        {
+            string elsewhere = Path.Combine(_cache, "elsewhere");
+            Directory.CreateDirectory(elsewhere, Owner);
+            Directory.CreateSymbolicLink(models, elsewhere);
+        }
+        else
+        {
+            Directory.CreateDirectory(models, Owner);
+            File.SetUnixFileMode(models, Owner | (kind == "group-writable" ? UnixFileMode.GroupWrite : UnixFileMode.OtherWrite));
+        }
+
+        var network = new FakeNetwork(_ => throw new InvalidOperationException("the network must not be used"));
+        DownloadException ex = await Assert.ThrowsAsync<DownloadException>(() => Load(network));
+        Assert.Equal(DownloadErrorCodes.Cache, ex.Code);
+        Assert.Contains(kind == "symlink" ? "symbolic link" : "written by other users", ex.Message, StringComparison.Ordinal);
+        Assert.Empty(network.Requests);
+    }
+
+    // A shared root, such as /tmp, is the caller's choice; only the models folder inside it must be private.
+    [Fact]
+    public async Task A_shared_root_with_a_private_models_folder_is_accepted()
+    {
+        if (OperatingSystem.IsWindows())
+        {
+            Assert.Skip("Unix file modes only.");
+            return;
+        }
+
+        Directory.CreateDirectory(_cache);
+        File.SetUnixFileMode(_cache, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute | UnixFileMode.OtherRead | UnixFileMode.OtherWrite | UnixFileMode.OtherExecute);
+        using TernaryModel model = await Load(new FakeNetwork(_ => Body(_bytes)));
+        Assert.Equal("Tiny test model", model.Info.Name);
+    }
+
+    // P4-R3b (decision 46): a second load of the same model waits for the first one's download, then uses its file.
+    [Fact]
+    public async Task Concurrent_loads_of_one_model_download_it_once()
+    {
+        using var release = new ManualResetEventSlim();
+        int requests = 0;
+        var network = new FakeNetwork(_ =>
+        {
+            Interlocked.Increment(ref requests);
+            release.Wait(TestContext.Current.CancellationToken);
+            return Body(_bytes);
+        });
+
+        Task<TernaryModel> first = Task.Run(() => Load(network), TestContext.Current.CancellationToken);
+        while (Volatile.Read(ref requests) == 0)
+        {
+            await Task.Delay(10, TestContext.Current.CancellationToken);
+        }
+
+        Task<TernaryModel> second = Task.Run(() => Load(network), TestContext.Current.CancellationToken);
+        await Task.Delay(600, TestContext.Current.CancellationToken);
+        Assert.False(second.IsCompleted);
+
+        release.Set();
+        using TernaryModel a = await first;
+        using TernaryModel b = await second;
+        Assert.Equal(1, requests);
+        Assert.Equal([_cached], CacheFiles());
+    }
+
+    [Fact]
+    public async Task A_load_waiting_for_the_lock_can_be_cancelled()
+    {
+        string file = ModelCache.PathFor(_cache, _manifest.FindRepository("test/tiny")!);
+        using FileStream held = await ModelCache.LockAsync(file, TestContext.Current.CancellationToken);
+        using var cancel = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
+        cancel.CancelAfter(300);
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => Load(new FakeNetwork(_ => Body(_bytes)), cancellationToken: cancel.Token));
+        Assert.False(File.Exists(_cached));
+    }
+
+    [Fact]
+    public async Task The_lock_is_free_again_once_released()
+    {
+        string file = Path.Combine(_cache, "x.gguf");
+        Directory.CreateDirectory(_cache);
+        using (await ModelCache.LockAsync(file, TestContext.Current.CancellationToken))
+        {
+        }
+
+        using FileStream again = await ModelCache.LockAsync(file, TestContext.Current.CancellationToken).WaitAsync(TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken);
+        Assert.True(File.Exists(file + ".lock"));
+    }
+
+    [Fact]
+    public async Task A_lock_that_cannot_be_created_is_mn5005_not_a_wait()
+    {
+        string file = Path.Combine(_cache, "missing-folder", "x.gguf");
+        DownloadException ex = await Assert.ThrowsAsync<DownloadException>(() => ModelCache.LockAsync(file, TestContext.Current.CancellationToken).WaitAsync(TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken));
+        Assert.Equal(DownloadErrorCodes.Cache, ex.Code);
     }
 
     [Fact]

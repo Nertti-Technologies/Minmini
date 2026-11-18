@@ -310,7 +310,7 @@ Every error a user can cause has a stable code; a code never changes meaning onc
 | MN5002 | A download was sent somewhere Minmini will not go, or redirected more than five times |
 | MN5003 | The transfer failed: error status, connection failure, or a stall |
 | MN5004 | The bytes received, or a cached copy, do not match the manifest; the bad file was deleted |
-| MN5005 | The cache folder could not be created, written or resolved |
+| MN5005 | The cache folder could not be created, written or resolved, or (Linux, macOS) its `models` folder is a symbolic link or writable by other users |
 
 MN3xxx is reserved for the Phase 3 kernels.
 

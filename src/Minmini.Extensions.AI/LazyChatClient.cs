@@ -101,7 +101,10 @@ internal sealed class LazyChatClient(
                 // Not the caller's token: one caller giving up must not cancel the load the others wait for. Only
                 // disposal stops it.
                 _failedAt = 0;
-                _loading = load(source, options, _stop.Token);
+                // Started on the thread pool, so the load's synchronous first part (cache folder creation and checks,
+                // file-system calls) runs outside this lock rather than on the requesting thread (P4-R1 n10).
+                CancellationToken stop = _stop.Token;
+                _loading = Task.Run(() => load(source, options, stop), CancellationToken.None);
                 _loading.ContinueWith(
                     task =>
                     {

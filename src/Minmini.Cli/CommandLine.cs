@@ -22,7 +22,9 @@ internal sealed class CommandLine(Func<ModelSource, ModelOptions, CancellationTo
     private const string DefaultBenchPrompt = "Explain in two sentences what a ternary weight is.";
 
     private static readonly Dictionary<string, char?> s_modelOptions = new() { ["model"] = 'm', ["cache"] = null, ["context"] = null };
-    private static readonly Dictionary<string, char?> s_noFlags = new();
+    // Every command takes --help; it counts only where an option can stand, so `-p --help` is a prompt (P4-R3c).
+    private static readonly Dictionary<string, char?> s_helpFlag = new() { ["help"] = 'h' };
+    private static readonly Dictionary<string, char?> s_runFlags = new() { ["help"] = 'h', ["quiet"] = 'q' };
 
     private static readonly Dictionary<string, char?> s_runOptions = new(s_modelOptions)
     {
@@ -45,26 +47,33 @@ internal sealed class CommandLine(Func<ModelSource, ModelOptions, CancellationTo
 
             string command = args[0];
             string[] rest = [.. args.Skip(1)];
-            if (rest.Contains("--help") || rest.Contains("-h"))
-            {
-                await Text(output, Help(command), cancellationToken).ConfigureAwait(false);
-                return Success;
-            }
-
             switch (command)
             {
                 case "--help" or "-h" or "help":
-                    await Text(output, Help(null), cancellationToken).ConfigureAwait(false);
+                    // `help run` is the same as `run --help`.
+                    await Text(output, Help(rest.FirstOrDefault()), cancellationToken).ConfigureAwait(false);
                     return Success;
                 case "--version":
                     await Line(output, Version(), cancellationToken).ConfigureAwait(false);
                     return Success;
                 case "run":
-                    return await RunCommandAsync(Arguments.Parse(rest, s_runOptions, new Dictionary<string, char?> { ["quiet"] = 'q' }), cancellationToken).ConfigureAwait(false);
+                {
+                    Arguments arguments = Arguments.Parse(rest, s_runOptions, s_runFlags);
+                    return arguments.Has("help") ? await HelpAsync(command, cancellationToken).ConfigureAwait(false) : await RunCommandAsync(arguments, cancellationToken).ConfigureAwait(false);
+                }
+
                 case "verify":
-                    return await VerifyAsync(Arguments.Parse(rest, s_modelOptions, s_noFlags), cancellationToken).ConfigureAwait(false);
+                {
+                    Arguments arguments = Arguments.Parse(rest, s_modelOptions, s_helpFlag);
+                    return arguments.Has("help") ? await HelpAsync(command, cancellationToken).ConfigureAwait(false) : await VerifyAsync(arguments, cancellationToken).ConfigureAwait(false);
+                }
+
                 case "bench":
-                    return await BenchAsync(Arguments.Parse(rest, s_benchOptions, s_noFlags), args, cancellationToken).ConfigureAwait(false);
+                {
+                    Arguments arguments = Arguments.Parse(rest, s_benchOptions, s_helpFlag);
+                    return arguments.Has("help") ? await HelpAsync(command, cancellationToken).ConfigureAwait(false) : await BenchAsync(arguments, args, cancellationToken).ConfigureAwait(false);
+                }
+
                 default:
                     throw new UsageException($"Unknown command '{command}'.");
             }
@@ -99,6 +108,12 @@ internal sealed class CommandLine(Func<ModelSource, ModelOptions, CancellationTo
         }
     }
 
+    private async Task<int> HelpAsync(string command, CancellationToken cancellationToken)
+    {
+        await Text(output, Help(command), cancellationToken).ConfigureAwait(false);
+        return Success;
+    }
+
     // Reports on standard error, which may itself be closed; then there is nowhere left to report.
     private static async Task TryLine(TextWriter writer, string text)
     {
@@ -112,8 +127,9 @@ internal sealed class CommandLine(Func<ModelSource, ModelOptions, CancellationTo
     }
 
     /// <summary>
-    /// A model argument: an existing file, else a hub repository written <c>owner/name</c>, else a file path (which
-    /// then fails as a missing file, MN1009).
+    /// A model argument: an existing file; else a hub repository if it is written <c>owner/name</c> (one slash, not
+    /// rooted, not starting with a dot, not ending in <c>.gguf</c>), so a missing <c>data/model</c> is an unknown
+    /// repository (MN5001); else a file path, which then fails as a missing file (MN1009).
     /// </summary>
     internal static ModelSource Source(string model) => IsHub(model) ? ModelSource.FromHub(model) : ModelSource.FromFile(model);
 
@@ -142,7 +158,7 @@ internal sealed class CommandLine(Func<ModelSource, ModelOptions, CancellationTo
                 if (tenth != reported)
                 {
                     reported = tenth;
-                    error.WriteLine($"download  {p.BytesReceived / 1_000_000:N0} / {p.TotalBytes / 1_000_000:N0} MB");
+                    error.WriteLine($"download  {(p.BytesReceived / 1_000_000).ToString("N0", CultureInfo.InvariantCulture)} / {(p.TotalBytes / 1_000_000).ToString("N0", CultureInfo.InvariantCulture)} MB");
                 }
             }),
         };

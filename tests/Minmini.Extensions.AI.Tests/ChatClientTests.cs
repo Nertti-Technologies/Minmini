@@ -356,7 +356,29 @@ public sealed class ChatClientTests : IAsyncLifetime
 
         TernaryModel model = await LoadTiny(TestContext.Current.CancellationToken);
         loaded.SetResult(model);
-        await Assert.ThrowsAsync<ObjectDisposedException>(() => model.AsChatClient().GetResponseAsync(s_hello, s_greedy, TestContext.Current.CancellationToken));
         await Assert.ThrowsAsync<ObjectDisposedException>(() => waiting);
+
+        // The load runs on the thread pool (P4-R1 n10), so the model is disposed soon after it arrives, not inside
+        // SetResult: wait for it, within a limit.
+        var deadline = System.Diagnostics.Stopwatch.StartNew();
+        while (!await IsDisposed(model) && deadline.Elapsed < TimeSpan.FromSeconds(10))
+        {
+            await Task.Delay(20, TestContext.Current.CancellationToken);
+        }
+
+        await Assert.ThrowsAsync<ObjectDisposedException>(() => model.AsChatClient().GetResponseAsync(s_hello, s_greedy, TestContext.Current.CancellationToken));
+    }
+
+    private static async Task<bool> IsDisposed(TernaryModel model)
+    {
+        try
+        {
+            await model.AsChatClient().GetResponseAsync(s_hello, new ChatOptions { MaxOutputTokens = 1, Temperature = 0f }, TestContext.Current.CancellationToken);
+            return false;
+        }
+        catch (ObjectDisposedException)
+        {
+            return true;
+        }
     }
 }

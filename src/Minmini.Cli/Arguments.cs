@@ -94,6 +94,7 @@ internal sealed class Arguments
             throw new UsageException($"Unknown option {arg}.");
         }
 
-        throw new UsageException($"Unexpected argument '{arg}'. Options start with --.");
+        // The argument itself is not repeated: it may be a word of a prompt that lost its -p (P4-R2 I9).
+        throw new UsageException("Unexpected argument; options start with --, and text with spaces needs quotes.");
     }
 }

@@ -237,6 +237,38 @@ public sealed class CommandLineTests : IDisposable
         Assert.StartsWith("Usage: minmini", _output.ToString(), StringComparison.Ordinal);
     }
 
+    // P4-R3c: `help <command>` is that command's help, not the general one.
+    [Theory]
+    [InlineData("run", "Usage: minmini run")]
+    [InlineData("bench", "Usage: minmini bench")]
+    public async Task Help_with_a_command_prints_that_command(string command, string usage)
+    {
+        Assert.Equal(CommandLine.Success, await Run("help", command));
+        Assert.StartsWith(usage, _output.ToString(), StringComparison.Ordinal);
+    }
+
+    // P4-R3c: --help as an option's value is that value, here the prompt, not a request for help.
+    [Fact]
+    public async Task Help_as_a_prompt_is_a_prompt()
+    {
+        Assert.Equal(CommandLine.Success, await Run("run", "-m", _path, "-p", "--help", "--max-tokens", "2", "--temperature", "0"));
+        Assert.DoesNotContain("Usage:", _output.ToString(), StringComparison.Ordinal);
+        Assert.NotNull(_loaded);
+    }
+
+    // P4-R2 I9: a stray argument may be a prompt word that lost its -p, so it is not repeated.
+    [Fact]
+    public async Task A_stray_argument_is_not_repeated()
+    {
+        Assert.Equal(CommandLine.Usage, await Run("run", "-m", "x.gguf", "-p", "Hi", "secretword"));
+        Assert.DoesNotContain("secretword", _error.ToString(), StringComparison.Ordinal);
+    }
+
+    // P4-R1 n6: a missing owner/name path is read as a hub repository, as Source's documentation now says.
+    [Fact]
+    public void A_missing_owner_name_path_is_a_hub_repository() =>
+        Assert.Equal("data/model", CommandLine.Source("data/model").Repository);
+
     [Fact]
     public async Task Version_is_printed()
     {
