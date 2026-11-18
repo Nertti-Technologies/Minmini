@@ -48,6 +48,62 @@ public sealed class TernaryModel : IDisposable
     public static Task<TernaryModel> LoadAsync(string path, ModelOptions? options = null, CancellationToken cancellationToken = default) =>
         LoadAsync(path, options, ModelManifest.Shipped, cancellationToken);
 
+    /// <summary>
+    /// Loads a model from a file or the model hub. A hub model is downloaded once into the cache over HTTPS from the
+    /// hub's own hosts, checked against the shipped manifest's length and SHA-256 (MN5xxx on failure), and then
+    /// loaded as a file, which checks the SHA-256 again (decision 27). A cached model needs no network access; a
+    /// damaged cached copy is deleted and reported (MN5004), so loading again downloads it afresh.
+    /// </summary>
+    public static Task<TernaryModel> LoadAsync(ModelSource source, ModelOptions? options = null, CancellationToken cancellationToken = default) =>
+        LoadAsync(source, options, ModelManifest.Shipped, ModelDownloader.CreateHandler, ModelDownloader.DefaultIdleTimeout, cancellationToken);
+
+    // Tests pass their own manifest, a fake network and a short stall limit.
+    internal static async Task<TernaryModel> LoadAsync(
+        ModelSource source, ModelOptions? options, ModelManifest manifest, Func<HttpMessageHandler> createHandler, TimeSpan idleTimeout, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(source);
+        options ??= new ModelOptions();
+        if (source.FilePath is not null)
+        {
+            return await LoadAsync(source.FilePath, options, manifest, cancellationToken).ConfigureAwait(false);
+        }
+
+        // Options are checked before anything is downloaded.
+        if (options.ContextTokens is < 2)
+        {
+            throw InvalidContextTokens(options.ContextTokens.Value, "2 to the model's context length");
+        }
+
+        ModelManifestEntry entry = manifest.FindRepository(source.Repository!) ?? throw new DownloadException(
+            DownloadErrorCodes.UnknownModel,
+            $"the repository '{source.Repository}' holds no model Minmini supports. Use microsoft/bitnet-b1.58-2B-4T-gguf, or load a file.");
+        string path = ModelCache.PathFor(options.CacheDirectory, entry);
+        if (!File.Exists(path))
+        {
+            using HttpMessageHandler handler = createHandler();
+            await new ModelDownloader(handler, idleTimeout).DownloadAsync(entry, path, options.DownloadProgress, cancellationToken).ConfigureAwait(false);
+        }
+
+        try
+        {
+            return await LoadAsync(path, options, manifest, cancellationToken).ConfigureAwait(false);
+        }
+        catch (ModelFileException ex) when (ex.Code == ModelFileErrorCodes.NotInManifest)
+        {
+            // Only a changed or damaged copy fails here: the file was checked when it was downloaded.
+            try
+            {
+                File.Delete(path);
+            }
+            catch (Exception deleteError) when (deleteError is IOException or UnauthorizedAccessException)
+            {
+                throw new DownloadException(DownloadErrorCodes.Checksum, $"the cached copy of '{entry.Name}' at {path} is damaged and could not be deleted: {deleteError.Message} Delete it, then load again.", ex);
+            }
+
+            throw new DownloadException(DownloadErrorCodes.Checksum, $"the cached copy of '{entry.Name}' was damaged and has been deleted. Load again to download it afresh.", ex);
+        }
+    }
+
     // A kernel other than the scalar one comes only from tests, which pass one that fails on purpose.
     internal static Task<TernaryModel> LoadAsync(string path, ModelOptions? options, ModelManifest manifest, CancellationToken cancellationToken, ITernaryKernel? kernel = null)
     {

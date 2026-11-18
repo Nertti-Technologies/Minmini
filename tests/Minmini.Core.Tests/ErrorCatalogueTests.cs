@@ -10,8 +10,8 @@ namespace Minmini.Core.Tests;
 /// <summary>
 /// P2-T07: the MN codes are a public contract (ADR-006: every error a user can cause has a stable code). This pins
 /// the whole catalogue, so renumbering, reusing or removing a code fails here; adding one means adding it below.
-/// Ranges: MN1xxx model file, MN2xxx tokenizer, MN4xxx generation. MN3xxx (kernels) and MN5xxx (downloads) are free
-/// for Phases 3 and 4.
+/// Ranges: MN1xxx model file, MN2xxx tokenizer, MN4xxx generation, MN5xxx downloads. MN3xxx (kernels) is free for
+/// Phase 3.
 /// </summary>
 public sealed partial class ErrorCatalogueTests
 {
@@ -20,6 +20,7 @@ public sealed partial class ErrorCatalogueTests
         (typeof(ModelFileErrorCodes), '1'),
         (typeof(TokenizerErrorCodes), '2'),
         (typeof(GenerationErrorCodes), '4'),
+        (typeof(DownloadErrorCodes), '5'),
     ];
 
     private static readonly Dictionary<string, string> s_catalogue = new()
@@ -42,6 +43,11 @@ public sealed partial class ErrorCatalogueTests
         ["MN4001"] = "GenerationErrorCodes.InvalidOptions",
         ["MN4002"] = "GenerationErrorCodes.ContextFull",
         ["MN4003"] = "GenerationErrorCodes.NonFiniteLogits",
+        ["MN5001"] = "DownloadErrorCodes.UnknownModel",
+        ["MN5002"] = "DownloadErrorCodes.RefusedLocation",
+        ["MN5003"] = "DownloadErrorCodes.Transfer",
+        ["MN5004"] = "DownloadErrorCodes.Checksum",
+        ["MN5005"] = "DownloadErrorCodes.Cache",
     };
 
     private static IEnumerable<(Type Codes, char Range, FieldInfo Field, string Code)> Codes() =>
@@ -112,7 +118,7 @@ public sealed partial class ErrorCatalogueTests
                where typeof(Exception).IsAssignableFrom(type)
                select type,
         ];
-        Assert.Equal(4, exceptions.Length);
+        Assert.Equal(5, exceptions.Length);
         Assert.All(exceptions, t => Assert.True(typeof(MinminiException).IsAssignableFrom(t), t.Name));
     }
 

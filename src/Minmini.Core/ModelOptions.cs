@@ -5,7 +5,21 @@ public sealed record ModelOptions
 {
     /// <summary>Longest conversation, prompt and reply together, in tokens; null means the model's context length.</summary>
     public int? ContextTokens { get; init; }
+
+    /// <summary>
+    /// Folder for models downloaded from the hub; null means the per-user cache (macOS <c>~/Library/Caches/Minmini</c>,
+    /// Linux <c>$XDG_CACHE_HOME/minmini</c> or <c>~/.cache/minmini</c>, Windows <c>%LOCALAPPDATA%\Minmini\Cache</c>).
+    /// </summary>
+    public string? CacheDirectory { get; init; }
+
+    /// <summary>Receives download progress, about once per MiB and at the end; not called when the model is cached.</summary>
+    public IProgress<ModelDownloadProgress>? DownloadProgress { get; init; }
 }
+
+/// <summary>How much of a model download has arrived.</summary>
+/// <param name="BytesReceived">Bytes received so far.</param>
+/// <param name="TotalBytes">The model file's length from the manifest.</param>
+public readonly record struct ModelDownloadProgress(long BytesReceived, long TotalBytes);
 
 /// <summary>Options for one generation.</summary>
 public sealed record GenerationOptions

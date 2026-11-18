@@ -1,0 +1,355 @@
+using System.Net;
+using System.Security.Cryptography;
+using Minmini.Testing;
+using Minmini.Tokenizer;
+using Xunit;
+
+namespace Minmini.Core.Tests;
+
+/// <summary>P4-T01: hub downloads, the cache and the offline path (ADR-004, decision 33), against a fake network.</summary>
+public sealed class ModelDownloadTests : IDisposable
+{
+    private const string Origin = "https://huggingface.co/test/tiny/resolve/0123abc/tiny.gguf";
+    private const string Cdn = "https://us.aws.cdn.hf.co/xet-bridge-us/tiny?X-Amz-Signature=secret-signature";
+
+    private readonly string _cache = Path.Combine(Path.GetTempPath(), $"minmini-cache-{Guid.NewGuid():N}");
+    private readonly byte[] _bytes = GgufBuilder.TinyChatModel().Build();
+    private readonly ModelManifest _manifest;
+    private readonly string _cached;
+
+    public ModelDownloadTests()
+    {
+        string sha256 = Convert.ToHexStringLower(SHA256.HashData(_bytes));
+        _manifest = new ModelManifest([new("Tiny test model", sha256, PreTokenizer.Llama3, ChatFormat.BitNetB158, _bytes.Length, "test/tiny", "0123abc", "tiny.gguf")]);
+        _cached = Path.Combine(_cache, "models", sha256 + ".gguf");
+    }
+
+    public void Dispose()
+    {
+        if (Directory.Exists(_cache))
+        {
+            Directory.Delete(_cache, recursive: true);
+        }
+    }
+
+    private ModelOptions Options(IProgress<ModelDownloadProgress>? progress = null, int? contextTokens = null) =>
+        new() { CacheDirectory = _cache, DownloadProgress = progress, ContextTokens = contextTokens };
+
+    private Task<TernaryModel> Load(FakeNetwork network, ModelOptions? options = null, string repository = "test/tiny", TimeSpan? idle = null, CancellationToken? cancellationToken = null) =>
+        TernaryModel.LoadAsync(
+            ModelSource.FromHub(repository), options ?? Options(), _manifest, () => network, idle ?? TimeSpan.FromSeconds(30), cancellationToken ?? TestContext.Current.CancellationToken);
+
+    private static HttpResponseMessage Redirect(string to, HttpStatusCode status = HttpStatusCode.Found) =>
+        new(status) { Headers = { Location = new Uri(to, UriKind.RelativeOrAbsolute) } };
+
+    private static HttpResponseMessage Body(byte[] bytes) => new(HttpStatusCode.OK) { Content = new ByteArrayContent(bytes) };
+
+    private async Task<DownloadException> Fails(string code, FakeNetwork network, ModelOptions? options = null, string repository = "test/tiny")
+    {
+        DownloadException ex = await Assert.ThrowsAsync<DownloadException>(() => Load(network, options, repository));
+        Assert.Equal(code, ex.Code);
+        Assert.DoesNotContain("secret-signature", ex.Message, StringComparison.Ordinal);
+        Assert.False(File.Exists(_cached));
+        Assert.Empty(Directory.Exists(_cache) ? Directory.GetFiles(_cache, "*", SearchOption.AllDirectories) : []);
+        return ex;
+    }
+
+    [Fact]
+    public async Task A_hub_model_downloads_through_the_cdn_redirect_into_the_cache_and_loads()
+    {
+        var network = new FakeNetwork(request => request.RequestUri!.AbsoluteUri == Origin ? Redirect(Cdn) : Body(_bytes));
+        var reports = new List<ModelDownloadProgress>();
+        using TernaryModel model = await Load(network, Options(new SynchronousProgress(reports)));
+
+        Assert.Equal("Tiny test model", model.Info.Name);
+        Assert.Equal([Origin, Cdn], network.Requests);
+        Assert.Equal(_bytes, await File.ReadAllBytesAsync(_cached, TestContext.Current.CancellationToken));
+        Assert.Equal([_cached], Directory.GetFiles(_cache, "*", SearchOption.AllDirectories));
+        Assert.Equal(new ModelDownloadProgress(_bytes.Length, _bytes.Length), reports[^1]);
+    }
+
+    [Fact]
+    public async Task A_cached_model_loads_without_the_network()
+    {
+        Directory.CreateDirectory(Path.GetDirectoryName(_cached)!);
+        await File.WriteAllBytesAsync(_cached, _bytes, TestContext.Current.CancellationToken);
+        var network = new FakeNetwork(_ => throw new InvalidOperationException("the network must not be used"));
+        using TernaryModel model = await Load(network);
+        Assert.Empty(network.Requests);
+    }
+
+    [Fact]
+    public async Task A_file_source_never_uses_the_network()
+    {
+        string path = Path.Combine(Path.GetTempPath(), $"minmini-{Guid.NewGuid():N}.gguf");
+        await File.WriteAllBytesAsync(path, _bytes, TestContext.Current.CancellationToken);
+        try
+        {
+            var network = new FakeNetwork(_ => throw new InvalidOperationException("the network must not be used"));
+            using TernaryModel model = await TernaryModel.LoadAsync(ModelSource.FromFile(path), null, _manifest, () => network, TimeSpan.FromSeconds(30), TestContext.Current.CancellationToken);
+            Assert.Empty(network.Requests);
+            Assert.False(Directory.Exists(_cache));
+        }
+        finally
+        {
+            File.Delete(path);
+        }
+    }
+
+    [Fact]
+    public async Task A_damaged_cached_copy_is_deleted_and_reported()
+    {
+        Directory.CreateDirectory(Path.GetDirectoryName(_cached)!);
+        byte[] damaged = (byte[])_bytes.Clone();
+        damaged[^1] ^= 0x01;
+        await File.WriteAllBytesAsync(_cached, damaged, TestContext.Current.CancellationToken);
+        await Fails(DownloadErrorCodes.Checksum, new FakeNetwork(_ => throw new InvalidOperationException("the network must not be used")));
+    }
+
+    [Fact]
+    public async Task An_unknown_repository_is_mn5001_without_the_network()
+    {
+        var network = new FakeNetwork(_ => throw new InvalidOperationException("the network must not be used"));
+        await Fails(DownloadErrorCodes.UnknownModel, network, repository: "someone/other-model");
+        Assert.Empty(network.Requests);
+    }
+
+    [Fact]
+    public async Task Options_are_checked_before_downloading()
+    {
+        var network = new FakeNetwork(_ => throw new InvalidOperationException("the network must not be used"));
+        GenerationException ex = await Assert.ThrowsAsync<GenerationException>(() => Load(network, Options(contextTokens: 1)));
+        Assert.Equal(GenerationErrorCodes.InvalidOptions, ex.Code);
+        Assert.Empty(network.Requests);
+    }
+
+    [Theory]
+    [InlineData("https://evil.example/tiny")]
+    [InlineData("https://evilhf.co/tiny")]
+    [InlineData("https://hf.co.evil.example/tiny")]
+    [InlineData("https://huggingface.co.evil.example/tiny")]
+    [InlineData("http://us.aws.cdn.hf.co/tiny")]
+    [InlineData("https://us.aws.cdn.hf.co:8443/tiny")]
+    [InlineData("https://user:password@us.aws.cdn.hf.co/tiny")]
+    [InlineData("ftp://us.aws.cdn.hf.co/tiny")]
+    public async Task A_redirect_off_the_hub_is_refused_before_connecting(string location)
+    {
+        var network = new FakeNetwork(request => request.RequestUri!.AbsoluteUri == Origin ? Redirect(location) : Body(_bytes));
+        DownloadException ex = await Fails(DownloadErrorCodes.RefusedLocation, network);
+        Assert.Equal([Origin], network.Requests);
+        Assert.DoesNotContain("password", ex.Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task A_relative_redirect_stays_on_the_hub()
+    {
+        var network = new FakeNetwork(request => request.RequestUri!.AbsoluteUri == Origin ? Redirect("/api/tiny", HttpStatusCode.TemporaryRedirect) : Body(_bytes));
+        using TernaryModel model = await Load(network);
+        Assert.Equal("https://huggingface.co/api/tiny", network.Requests[1]);
+    }
+
+    [Theory]
+    [InlineData(5, true)]
+    [InlineData(6, false)]
+    public async Task At_most_five_redirects_are_followed(int redirects, bool loads)
+    {
+        var network = new FakeNetwork(request =>
+        {
+            int hop = request.RequestUri!.AbsoluteUri == Origin ? 0 : int.Parse(request.RequestUri.Segments[^1], System.Globalization.CultureInfo.InvariantCulture);
+            return hop < redirects ? Redirect($"https://cdn.hf.co/{hop + 1}") : Body(_bytes);
+        });
+
+        if (loads)
+        {
+            using TernaryModel model = await Load(network);
+        }
+        else
+        {
+            await Fails(DownloadErrorCodes.RefusedLocation, network);
+        }
+    }
+
+    [Fact]
+    public async Task Bytes_with_another_hash_are_mn5004_and_deleted()
+    {
+        byte[] other = (byte[])_bytes.Clone();
+        other[100] ^= 0x01;
+        await Fails(DownloadErrorCodes.Checksum, new FakeNetwork(_ => Body(other)));
+    }
+
+    [Fact]
+    public async Task A_declared_length_other_than_the_manifests_is_mn5004()
+    {
+        await Fails(DownloadErrorCodes.Checksum, new FakeNetwork(_ => Body([.. _bytes, 0])));
+    }
+
+    [Theory]
+    [InlineData(1)]
+    [InlineData(-1)]
+    public async Task A_body_longer_or_shorter_than_the_model_is_mn5004(int extra)
+    {
+        // No Content-Length, so only the bytes themselves can tell.
+        byte[] body = extra > 0 ? [.. _bytes, 0] : _bytes[..^1];
+        await Fails(DownloadErrorCodes.Checksum, new FakeNetwork(_ => new HttpResponseMessage(HttpStatusCode.OK) { Content = new StreamContent(new UnseekableStream(body)) }));
+    }
+
+    [Fact]
+    public async Task An_error_status_is_mn5003()
+    {
+        DownloadException ex = await Fails(DownloadErrorCodes.Transfer, new FakeNetwork(_ => new HttpResponseMessage(HttpStatusCode.NotFound)));
+        Assert.Contains("404", ex.Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task A_redirect_without_a_location_is_mn5003()
+    {
+        await Fails(DownloadErrorCodes.Transfer, new FakeNetwork(_ => new HttpResponseMessage(HttpStatusCode.Found)));
+    }
+
+    [Fact]
+    public async Task A_connection_failure_is_mn5003()
+    {
+        await Fails(DownloadErrorCodes.Transfer, new FakeNetwork(_ => throw new HttpRequestException("connection refused")));
+    }
+
+    [Fact]
+    public async Task A_failure_mid_transfer_is_mn5003()
+    {
+        await Fails(DownloadErrorCodes.Transfer, new FakeNetwork(_ => new HttpResponseMessage(HttpStatusCode.OK) { Content = new StreamContent(new UnseekableStream(_bytes, failAfter: 1000)) }));
+    }
+
+    [Fact]
+    public async Task A_stalled_transfer_is_mn5003()
+    {
+        var network = new FakeNetwork(_ => new HttpResponseMessage(HttpStatusCode.OK) { Content = new StreamContent(new UnseekableStream(_bytes, stallAfter: 1000)) });
+        DownloadException ex = await Assert.ThrowsAsync<DownloadException>(() => Load(network, idle: TimeSpan.FromMilliseconds(200)));
+        Assert.Equal(DownloadErrorCodes.Transfer, ex.Code);
+        Assert.Empty(Directory.GetFiles(_cache, "*", SearchOption.AllDirectories));
+    }
+
+    [Fact]
+    public async Task Cancelling_mid_transfer_leaves_nothing_behind()
+    {
+        using var cancel = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
+        var network = new FakeNetwork(_ => new HttpResponseMessage(HttpStatusCode.OK) { Content = new StreamContent(new UnseekableStream(_bytes, stallAfter: 1000, onStall: cancel.Cancel)) });
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => Load(network, cancellationToken: cancel.Token));
+        Assert.Empty(Directory.GetFiles(_cache, "*", SearchOption.AllDirectories));
+    }
+
+    [Fact]
+    public async Task A_cache_folder_that_cannot_be_made_is_mn5005()
+    {
+        // A file where the cache folder should be.
+        string blocked = _cache + ".file";
+        await File.WriteAllBytesAsync(blocked, [1], TestContext.Current.CancellationToken);
+        try
+        {
+            DownloadException ex = await Assert.ThrowsAsync<DownloadException>(() => Load(new FakeNetwork(_ => Body(_bytes)), new ModelOptions { CacheDirectory = blocked }));
+            Assert.Equal(DownloadErrorCodes.Cache, ex.Code);
+        }
+        finally
+        {
+            File.Delete(blocked);
+        }
+    }
+
+    [Fact]
+    public void The_official_model_is_fetched_from_its_pinned_revision()
+    {
+        ModelManifestEntry entry = ModelManifest.Shipped.FindRepository("microsoft/bitnet-b1.58-2B-4T-gguf")!;
+        Assert.Equal(
+            "https://huggingface.co/microsoft/bitnet-b1.58-2B-4T-gguf/resolve/a1f2f1c765812aa8af3f6eda4a313707064bba15/ggml-model-i2_s.gguf",
+            ModelDownloader.SourceUri(entry).AbsoluteUri);
+    }
+
+    [Fact]
+    public void The_real_handler_never_follows_redirects_itself()
+    {
+        using HttpMessageHandler handler = ModelDownloader.CreateHandler();
+        Assert.False(Assert.IsType<SocketsHttpHandler>(handler).AllowAutoRedirect);
+    }
+
+    [Fact]
+    public void The_default_cache_is_a_per_user_folder()
+    {
+        string root = ModelCache.DefaultRoot();
+        Assert.True(Path.IsPathFullyQualified(root));
+        Assert.EndsWith(OperatingSystem.IsWindows() || OperatingSystem.IsMacOS() ? "Minmini" + (OperatingSystem.IsWindows() ? Path.DirectorySeparatorChar + "Cache" : "") : "minmini", root, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void A_source_prints_no_local_path()
+    {
+        Assert.DoesNotContain("secret", ModelSource.FromFile("/home/secret/model.gguf").ToString(), StringComparison.Ordinal);
+        Assert.Contains("test/tiny", ModelSource.FromHub("test/tiny").ToString(), StringComparison.Ordinal);
+    }
+
+    // Answers each request from a function and records the addresses asked for, in order.
+    private sealed class FakeNetwork(Func<HttpRequestMessage, HttpResponseMessage> respond) : HttpMessageHandler
+    {
+        public List<string> Requests { get; } = [];
+
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+        {
+            Requests.Add(request.RequestUri!.AbsoluteUri);
+            return Task.FromResult(respond(request));
+        }
+    }
+
+    // Progress<T> posts to the thread pool; this one records on the reporting thread, so the list is complete on return.
+    private sealed class SynchronousProgress(List<ModelDownloadProgress> reports) : IProgress<ModelDownloadProgress>
+    {
+        public void Report(ModelDownloadProgress value) => reports.Add(value);
+    }
+
+    // A body of unknown length that can fail or stall part way.
+    private sealed class UnseekableStream(byte[] bytes, int failAfter = -1, int stallAfter = -1, Action? onStall = null) : Stream
+    {
+        private int _position;
+
+        public override bool CanRead => true;
+
+        public override bool CanSeek => false;
+
+        public override bool CanWrite => false;
+
+        public override long Length => throw new NotSupportedException();
+
+        public override long Position { get => _position; set => throw new NotSupportedException(); }
+
+        public override int Read(byte[] buffer, int offset, int count) => throw new NotSupportedException("asynchronous reads only");
+
+        public override async ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken cancellationToken = default)
+        {
+            if (failAfter >= 0 && _position >= failAfter)
+            {
+                throw new IOException("the connection was reset");
+            }
+
+            if (stallAfter >= 0 && _position >= stallAfter)
+            {
+                onStall?.Invoke();
+                await Task.Delay(Timeout.Infinite, cancellationToken);
+            }
+
+            // Stop at the next failure or stall point, so it is reached exactly.
+            int end = bytes.Length;
+            end = failAfter >= 0 ? Math.Min(end, failAfter) : end;
+            end = stallAfter >= 0 ? Math.Min(end, stallAfter) : end;
+            int count = Math.Min(Math.Min(buffer.Length, 4096), end - _position);
+            bytes.AsMemory(_position, count).CopyTo(buffer);
+            _position += count;
+            return count;
+        }
+
+        public override void Flush()
+        {
+        }
+
+        public override long Seek(long offset, SeekOrigin origin) => throw new NotSupportedException();
+
+        public override void SetLength(long value) => throw new NotSupportedException();
+
+        public override void Write(byte[] buffer, int offset, int count) => throw new NotSupportedException();
+    }
+}
