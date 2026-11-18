@@ -47,13 +47,26 @@ internal sealed class TernaryLinear
     /// <summary>Computes output = W input. <paramref name="quantized"/> and <paramref name="dots"/> are scratch space.</summary>
     public void Apply(ITernaryKernel kernel, ReadOnlySpan<float> input, Span<float> output, Span<sbyte> quantized, Span<int> dots)
     {
-        Span<sbyte> q = quantized[..Inputs];
-        Span<int> d = dots[..Outputs];
-        float activationScale = ActivationQuantizer.Quantize(input, q);
-        kernel.MultiplyRows(Packed, q, d);
-        for (int r = 0; r < Outputs; r++)
+        float activationScale = Quantize(input, quantized);
+        ApplyRows(kernel, quantized[..Inputs], activationScale, 0, Outputs, output, dots);
+    }
+
+    /// <summary>Quantizes the input into <paramref name="quantized"/> and returns its scale: the first step of
+    /// <see cref="Apply"/>, done once before rows are split across threads.</summary>
+    public float Quantize(ReadOnlySpan<float> input, Span<sbyte> quantized) => ActivationQuantizer.Quantize(input, quantized[..Inputs]);
+
+    /// <summary>
+    /// Rows <paramref name="start"/> to <paramref name="end"/> (exclusive) of <see cref="Apply"/>, for the quantized
+    /// input <paramref name="quantized"/>. Each row's arithmetic is the same however the rows are split (P3-T05).
+    /// </summary>
+    public void ApplyRows(ITernaryKernel kernel, ReadOnlySpan<sbyte> quantized, float activationScale, int start, int end, Span<float> output, Span<int> dots)
+    {
+        int rowBytes = Inputs / 4;
+        Span<int> d = dots[start..end];
+        kernel.MultiplyRows(Packed.Slice(start * rowBytes, (end - start) * rowBytes), quantized, d);
+        for (int r = start; r < end; r++)
         {
-            output[r] = ActivationQuantizer.Rescale(d[r], activationScale, _scale);
+            output[r] = ActivationQuantizer.Rescale(dots[r], activationScale, _scale);
         }
     }
 }

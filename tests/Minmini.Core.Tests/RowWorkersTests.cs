@@ -1,0 +1,155 @@
+using Xunit;
+
+namespace Minmini.Core.Tests;
+
+/// <summary>P3-T05: rows split across worker threads run exactly once each, whatever the split.</summary>
+public sealed class RowWorkersTests
+{
+    // Counts how many times each row ran, and can fail on one row.
+    private sealed class CountingJob(int rows, int failAt = -1) : RowJob
+    {
+        public int[] Runs { get; } = new int[rows];
+
+        protected override void Run(int start, int end)
+        {
+            for (int r = start; r < end; r++)
+            {
+                Interlocked.Increment(ref Runs[r]);
+                if (r == failAt)
+                {
+                    throw new InvalidOperationException("row failed");
+                }
+            }
+        }
+    }
+
+    [Theory]
+    [InlineData(1, 1, 1)]
+    [InlineData(1, 1, 1000)]
+    [InlineData(2, 1, 7)]
+    [InlineData(3, 1, 1000)]
+    [InlineData(8, 1, 1)]
+    [InlineData(8, 64, 1000)]
+    [InlineData(8, 64, 63)]
+    [InlineData(5, 3, 128_256)]
+    public void Every_row_runs_exactly_once(int threads, int minimumRows, int rows)
+    {
+        using var workers = new RowWorkers(threads, minimumRows);
+        var job = new CountingJob(rows);
+        for (int repeat = 0; repeat < 20; repeat++)
+        {
+            Array.Clear(job.Runs);
+            workers.Run(job, rows);
+            Assert.All(job.Runs, count => Assert.Equal(1, count));
+        }
+    }
+
+    [Fact]
+    public void A_failing_row_is_rethrown_once_every_worker_has_stopped_and_the_job_can_run_again()
+    {
+        using var workers = new RowWorkers(4, 1);
+        var job = new CountingJob(100, failAt: 37);
+        InvalidOperationException ex = Assert.Throws<InvalidOperationException>(() => workers.Run(job, 100));
+        Assert.Equal("row failed", ex.Message);
+
+        // The rest of the failing chunk is skipped (its output is discarded with the product); no row runs twice,
+        // and nothing still runs once the exception is out.
+        int[] seen = [.. job.Runs];
+        Assert.Equal(1, seen[37]);
+        Assert.All(seen, count => Assert.InRange(count, 0, 1));
+        Thread.Sleep(50);
+        Assert.Equal(seen, job.Runs);
+
+        var good = new CountingJob(100);
+        workers.Run(good, 100);
+        Assert.All(good.Runs, count => Assert.Equal(1, count));
+    }
+
+    [Fact]
+    public void Several_callers_share_one_set_of_workers()
+    {
+        using var workers = new RowWorkers(4, 1);
+        var failures = new System.Collections.Concurrent.ConcurrentQueue<Exception>();
+        Thread[] callers =
+        [
+            .. Enumerable.Range(0, 6).Select(_ => new Thread(() =>
+            {
+                try
+                {
+                    var job = new CountingJob(500);
+                    for (int repeat = 0; repeat < 50; repeat++)
+                    {
+                        Array.Clear(job.Runs);
+                        workers.Run(job, 500);
+                        Assert.All(job.Runs, count => Assert.Equal(1, count));
+                    }
+                }
+#pragma warning disable CA1031 // Collected and asserted on the test thread.
+                catch (Exception ex)
+#pragma warning restore CA1031
+                {
+                    failures.Enqueue(ex);
+                }
+            })),
+        ];
+
+        Array.ForEach(callers, c => c.Start());
+        Array.ForEach(callers, c => c.Join());
+        Assert.Empty(failures);
+    }
+
+    // Records the threads that ran chunks; each chunk waits a little so idle workers can claim the rest.
+    private sealed class ThreadRecordingJob : RowJob
+    {
+        public System.Collections.Concurrent.ConcurrentDictionary<int, bool> Threads { get; } = new();
+
+        protected override void Run(int start, int end)
+        {
+            Threads[Environment.CurrentManagedThreadId] = true;
+            Thread.Sleep(5);
+        }
+    }
+
+    [Fact]
+    public void The_rows_really_run_on_several_threads()
+    {
+        using var workers = new RowWorkers(4, 1);
+        var job = new ThreadRecordingJob();
+        workers.Run(job, 64);
+        Assert.True(job.Threads.Count > 1, $"ran on {job.Threads.Count} thread(s)");
+        Assert.Contains(Environment.CurrentManagedThreadId, job.Threads.Keys);
+    }
+
+    [Fact]
+    public void One_thread_runs_everything_on_the_caller()
+    {
+        var job = new ThreadRecordingJob();
+        RowWorkers.Single.Run(job, 64);
+        Assert.Equal([Environment.CurrentManagedThreadId], job.Threads.Keys);
+    }
+
+    [Fact]
+    public void Disposed_workers_still_finish_on_the_caller()
+    {
+        var workers = new RowWorkers(4, 1);
+        workers.Dispose();
+        var job = new CountingJob(100);
+        workers.Run(job, 100);
+        Assert.All(job.Runs, count => Assert.Equal(1, count));
+    }
+
+    [Fact]
+    public void A_split_product_allocates_nothing_in_steady_state()
+    {
+        using var workers = new RowWorkers(4, 1);
+        var job = new CountingJob(1000);
+        workers.Run(job, 1000);
+        long before = GC.GetAllocatedBytesForCurrentThread();
+        for (int i = 0; i < 100; i++)
+        {
+            workers.Run(job, 1000);
+        }
+
+        Assert.Equal(0, GC.GetAllocatedBytesForCurrentThread() - before);
+    }
+}

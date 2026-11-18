@@ -202,6 +202,42 @@ public sealed class ForwardPassTests
         Assert.Equal(0, GC.GetAllocatedBytesForCurrentThread() - before);
     }
 
+    // P3-T05: the thread count changes only the speed. Every row is split (minimum 1 row per chunk), so the tiny
+    // model's products really run on several threads.
+    [Theory]
+    [InlineData(2)]
+    [InlineData(3)]
+    [InlineData(8)]
+    public void Logits_are_bit_identical_on_any_number_of_threads(int threads)
+    {
+        int[] tokens = [1, 5, 2, 7, 0, 3, 3, 6];
+        float[][] single = Run(s_tiny, tokens);
+        using var workers = new RowWorkers(threads, minimumRows: 1);
+        var pass = new ForwardPass(s_tiny, new ScalarTernaryKernel(), workers: workers);
+        for (int i = 0; i < tokens.Length; i++)
+        {
+            float[] logits = pass.Next(tokens[i]).ToArray();
+            Assert.Equal(single[i].Select(BitConverter.SingleToInt32Bits), logits.Select(BitConverter.SingleToInt32Bits));
+        }
+    }
+
+    [Fact]
+    public void Steady_state_tokens_on_several_threads_allocate_nothing_on_the_generation_thread()
+    {
+        using var workers = new RowWorkers(4, minimumRows: 1);
+        var pass = new ForwardPass(s_tiny, new ScalarTernaryKernel(), initialCapacity: 16, workers: workers);
+        pass.Next(1);
+        pass.Advance(2);
+        long before = GC.GetAllocatedBytesForCurrentThread();
+        for (int i = 0; i < 6; i++)
+        {
+            pass.Advance(i);
+            pass.Next(7 - i);
+        }
+
+        Assert.Equal(0, GC.GetAllocatedBytesForCurrentThread() - before);
+    }
+
     private static int ArgMax(IReadOnlyList<float> values) => values.Select((v, i) => (v, i)).MaxBy(p => p.v).i;
 
     private static int ArgMax(IReadOnlyList<double> values) => values.Select((v, i) => (v, i)).MaxBy(p => p.v).i;

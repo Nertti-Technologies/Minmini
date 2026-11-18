@@ -21,7 +21,7 @@ internal sealed class CommandLine(Func<ModelSource, ModelOptions, CancellationTo
 
     private const string DefaultBenchPrompt = "Explain in two sentences what a ternary weight is.";
 
-    private static readonly Dictionary<string, char?> s_modelOptions = new() { ["model"] = 'm', ["cache"] = null, ["context"] = null };
+    private static readonly Dictionary<string, char?> s_modelOptions = new() { ["model"] = 'm', ["cache"] = null, ["context"] = null, ["threads"] = null };
     // Every command takes --help; it counts only where an option can stand, so `-p --help` is a prompt (P4-R3c).
     private static readonly Dictionary<string, char?> s_helpFlag = new() { ["help"] = 'h' };
     private static readonly Dictionary<string, char?> s_runFlags = new() { ["help"] = 'h', ["quiet"] = 'q' };
@@ -149,6 +149,7 @@ internal sealed class CommandLine(Func<ModelSource, ModelOptions, CancellationTo
         var options = new ModelOptions
         {
             ContextTokens = arguments.Integer("context", 2, int.MaxValue),
+            Threads = arguments.Integer("threads", 1, Environment.ProcessorCount),
             CacheDirectory = arguments.Text("cache"),
 
             // About every tenth of the file, so a slow download still shows it is moving.
@@ -282,7 +283,7 @@ internal sealed class CommandLine(Func<ModelSource, ModelOptions, CancellationTo
         var report = new System.Text.StringBuilder();
         void Line(FormattableString text) => report.AppendLine(text.ToString(CultureInfo.InvariantCulture));
         Line($"minmini bench {Version()}");
-        Line($"model        {model.Info.Name}, kernel {model.Info.Kernel}");
+        Line($"model        {model.Info.Name}, kernel {model.Info.Kernel}, {model.Info.Threads} threads");
         Line($"machine      {RuntimeInformation.ProcessArchitecture}, {RuntimeInformation.OSDescription}, {Environment.ProcessorCount} logical processors, {RuntimeInformation.FrameworkDescription}");
         Line($"command      minmini {string.Join(' ', command)}{(defaultPrompt ? "  (default prompt)" : "")}");
         Line($"load         {load.TotalSeconds:0.00} s (one load)");
@@ -344,7 +345,7 @@ internal sealed class CommandLine(Func<ModelSource, ModelOptions, CancellationTo
     {
         await Line(error, $"model     {model.Info.Name}   format I2_S   context {model.Info.ContextTokens} tokens", cancellationToken).ConfigureAwait(false);
         await Line(error, "verify    sha256 ok   metadata ok", cancellationToken).ConfigureAwait(false);
-        await Line(error, $"kernel    {model.Info.Kernel}", cancellationToken).ConfigureAwait(false);
+        await Line(error, $"kernel    {model.Info.Kernel}   threads {model.Info.Threads}", cancellationToken).ConfigureAwait(false);
     }
 
     private static Task Text(TextWriter writer, string text, CancellationToken cancellationToken) => writer.WriteAsync(text.AsMemory(), cancellationToken);
@@ -370,6 +371,7 @@ internal sealed class CommandLine(Func<ModelSource, ModelOptions, CancellationTo
                   --top-p <p>         1 turns it off (default 0.95)
                   --seed <n>          repeatable sampling
                   --context <n>       context length in tokens (default: the model's)
+                  --threads <n>       threads per token (default: one per logical processor)
                   --cache <folder>    where downloaded models are kept (default: the per-user cache)
               -q, --quiet             print only the reply
 
@@ -392,7 +394,7 @@ internal sealed class CommandLine(Func<ModelSource, ModelOptions, CancellationTo
                   --max-tokens <n>    tokens per run (default 64)
                   --runs <n>          measured runs (default 10)
                   --warmup <n>        discarded runs first (default 1)
-                  --context <n>, --cache <folder>   as for run
+                  --context <n>, --threads <n>, --cache <folder>   as for run
 
             """,
         _ => """

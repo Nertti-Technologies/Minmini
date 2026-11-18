@@ -5,7 +5,8 @@ namespace Minmini;
 
 /// <summary>
 /// The scalar forward pass of one sequence, one token at a time, over a <see cref="KeyValueCache"/> of earlier
-/// positions. Not thread-safe: one instance per sequence.
+/// positions. Not thread-safe: one instance per sequence. The ternary products and the output head are split by rows
+/// across <see cref="RowWorkers"/>; the results do not depend on the thread count (P3-T05).
 /// </summary>
 /// <remarks>Order of operations: prep notes §8. Half-precision rounding of the cache, of the query and of the
 /// attention probabilities follows the reference's x86 path, where the golden data is produced.</remarks>
@@ -30,13 +31,18 @@ internal sealed class ForwardPass
     private readonly sbyte[] _quantized;
     private readonly int[] _dots;
 
+    private readonly RowWorkers _workers;
+    private readonly LinearJob _linear;
+    private readonly LogitsJob _logitsJob;
+
     /// <param name="weights">The model.</param>
     /// <param name="kernel">The ternary kernel.</param>
     /// <param name="contextLength">Longest sequence this pass will process, at most the model's context length;
     /// null means the model's.</param>
     /// <param name="initialCapacity">Positions the cache holds before it first grows; tests lower it to exercise
     /// growth.</param>
-    public ForwardPass(BitNetWeights weights, ITernaryKernel kernel, int? contextLength = null, int initialCapacity = KeyValueCache.DefaultInitialCapacity)
+    /// <param name="workers">Threads for the row-wise products; null means the calling thread only.</param>
+    public ForwardPass(BitNetWeights weights, ITernaryKernel kernel, int? contextLength = null, int initialCapacity = KeyValueCache.DefaultInitialCapacity, RowWorkers? workers = null)
     {
         ArgumentNullException.ThrowIfNull(weights);
         ArgumentNullException.ThrowIfNull(kernel);
@@ -71,6 +77,10 @@ internal sealed class ForwardPass
         _logits = new float[_p.VocabularySize];
         _quantized = new sbyte[Math.Max(e, ff)];
         _dots = new int[Math.Max(e, ff)];
+
+        _workers = workers ?? RowWorkers.Single;
+        _linear = new LinearJob(this);
+        _logitsJob = new LogitsJob(this);
     }
 
     /// <summary>Number of tokens processed so far; the position of the next token.</summary>
@@ -93,10 +103,9 @@ internal sealed class ForwardPass
     {
         Process(token);
         TransformerMath.RmsNorm(_x, _weights.OutputNorm, _p.RmsNormEpsilon, _normed);
-        int e = _p.EmbeddingLength;
+        _workers.Run(_logitsJob, _p.VocabularySize);
         for (int t = 0; t < _p.VocabularySize; t++)
         {
-            _logits[t] = TransformerMath.Dot(_weights.Embedding.AsSpan(t * e, e), _normed);
             if (!float.IsFinite(_logits[t]))
             {
                 // Weights are checked to be finite at load, so only values too large for float arithmetic get here.
@@ -155,9 +164,9 @@ internal sealed class ForwardPass
     private void Attention(int blockIndex, BitNetBlock block)
     {
         TransformerMath.RmsNorm(_x, block.AttentionNorm, _p.RmsNormEpsilon, _normed);
-        block.Query.Apply(_kernel, _normed, _q, _quantized, _dots);
-        block.Key.Apply(_kernel, _normed, _k, _quantized, _dots);
-        block.Value.Apply(_kernel, _normed, _v, _quantized, _dots);
+        Linear(block.Query, _normed, _q);
+        Linear(block.Key, _normed, _k);
+        Linear(block.Value, _normed, _v);
 
         for (int h = 0; h < _p.HeadCount; h++)
         {
@@ -216,7 +225,7 @@ internal sealed class ForwardPass
         }
 
         TransformerMath.RmsNorm(_attention, block.AttentionSubNorm, _p.RmsNormEpsilon, _attentionNormed);
-        block.AttentionOutput.Apply(_kernel, _attentionNormed, _projected, _quantized, _dots);
+        Linear(block.AttentionOutput, _attentionNormed, _projected);
         for (int i = 0; i < _x.Length; i++)
         {
             _x[i] += _projected[i];
@@ -226,8 +235,8 @@ internal sealed class ForwardPass
     private void FeedForward(BitNetBlock block)
     {
         TransformerMath.RmsNorm(_x, block.FeedForwardNorm, _p.RmsNormEpsilon, _normed);
-        block.Gate.Apply(_kernel, _normed, _gate, _quantized, _dots);
-        block.Up.Apply(_kernel, _normed, _up, _quantized, _dots);
+        Linear(block.Gate, _normed, _gate);
+        Linear(block.Up, _normed, _up);
         for (int i = 0; i < _gate.Length; i++)
         {
             float relu = MathF.Max(_gate[i], 0f);
@@ -235,10 +244,44 @@ internal sealed class ForwardPass
         }
 
         TransformerMath.RmsNorm(_gate, block.FeedForwardSubNorm, _p.RmsNormEpsilon, _ffnNormed);
-        block.Down.Apply(_kernel, _ffnNormed, _projected, _quantized, _dots);
+        Linear(block.Down, _ffnNormed, _projected);
         for (int i = 0; i < _x.Length; i++)
         {
             _x[i] += _projected[i];
+        }
+    }
+
+    // output = W input, rows split across the workers. The input is quantized once, here, before the split.
+    private void Linear(TernaryLinear weight, float[] input, float[] output)
+    {
+        _linear.Weight = weight;
+        _linear.Output = output;
+        _linear.ActivationScale = weight.Quantize(input, _quantized);
+        _workers.Run(_linear, weight.Outputs);
+    }
+
+    private sealed class LinearJob(ForwardPass pass) : RowJob
+    {
+        public TernaryLinear Weight { get; set; } = null!;
+
+        public float[] Output { get; set; } = null!;
+
+        public float ActivationScale { get; set; }
+
+        protected override void Run(int start, int end) =>
+            Weight.ApplyRows(pass._kernel, pass._quantized.AsSpan(0, Weight.Inputs), ActivationScale, start, end, Output, pass._dots);
+    }
+
+    // The output head: one dot product of the normed state with each token's embedding row.
+    private sealed class LogitsJob(ForwardPass pass) : RowJob
+    {
+        protected override void Run(int start, int end)
+        {
+            int e = pass._p.EmbeddingLength;
+            for (int t = start; t < end; t++)
+            {
+                pass._logits[t] = TransformerMath.Dot(pass._weights.Embedding.AsSpan(t * e, e), pass._normed);
+            }
         }
     }
 }

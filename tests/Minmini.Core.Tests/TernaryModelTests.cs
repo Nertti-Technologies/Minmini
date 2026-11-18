@@ -45,7 +45,7 @@ public sealed class TernaryModelTests : IDisposable
     public async Task Loads_and_describes_the_model()
     {
         using TernaryModel model = await Load(new ModelOptions { ContextTokens = 32 }, TestContext.Current.CancellationToken);
-        Assert.Equal(new ModelInfo("Tiny test model", "scalar", 32, 259), model.Info);
+        Assert.Equal(new ModelInfo("Tiny test model", "scalar", 32, 259) { Threads = Environment.ProcessorCount }, model.Info);
         Assert.Equal("Hi", model.Tokenizer.Decode([.. model.Tokenizer.Encode("Hi")]));
     }
 
@@ -208,6 +208,37 @@ public sealed class TernaryModelTests : IDisposable
         List<GeneratedToken> tokens = await Collect(model.GenerateAsync(s_hello, Greedy(2), TestContext.Current.CancellationToken));
         Assert.Equal(2, tokens.Count);
         Assert.All(tokens, t => Assert.False(t.IsFlush));
+    }
+
+    // P3-T05 (decision 47): the thread count is checked like any option, reported, and does not change the reply.
+    [Theory]
+    [InlineData(0)]
+    [InlineData(-1)]
+    [InlineData(int.MaxValue)]
+    public async Task Threads_outside_1_to_the_processor_count_is_mn4001(int threads)
+    {
+        GenerationException ex = await Assert.ThrowsAsync<GenerationException>(() => Load(new ModelOptions { Threads = threads }, TestContext.Current.CancellationToken));
+        Assert.Equal(GenerationErrorCodes.InvalidOptions, ex.Code);
+        Assert.Contains("Threads", ex.Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task The_default_is_one_thread_per_logical_processor()
+    {
+        using TernaryModel model = await Load(cancellationToken: TestContext.Current.CancellationToken);
+        Assert.Equal(Environment.ProcessorCount, model.Info.Threads);
+    }
+
+    [Fact]
+    public async Task A_reply_is_the_same_on_one_thread_and_on_all()
+    {
+        var options = new GenerationOptions { Sampling = new SamplingOptions { Seed = 3, Temperature = 1f, TopK = 0, TopP = 1f }, MaxTokens = 12 };
+        using TernaryModel one = await Load(new ModelOptions { Threads = 1 }, TestContext.Current.CancellationToken);
+        using TernaryModel all = await Load(new ModelOptions { Threads = Environment.ProcessorCount }, TestContext.Current.CancellationToken);
+        Assert.Equal(1, one.Info.Threads);
+        Assert.Equal(
+            await Collect(one.GenerateAsync(s_hello, options, TestContext.Current.CancellationToken)),
+            await Collect(all.GenerateAsync(s_hello, options, TestContext.Current.CancellationToken)));
     }
 
     private sealed class RecordingSampler(ISampler inner, List<int[]> histories) : ISampler
@@ -396,7 +427,8 @@ public sealed class TernaryModelTests : IDisposable
         // Seed 5 is known to run past 4 tokens without a control token (the MN4002 test above).
         GenerationOptions Seeded(int maxTokens) => new() { Sampling = new SamplingOptions { Seed = 5, Temperature = 1f, TopK = 0, TopP = 1f }, MaxTokens = maxTokens };
         var kernel = new FaultingKernel();
-        using TernaryModel model = await TernaryModel.LoadAsync(_path, null, _manifest, TestContext.Current.CancellationToken, kernel);
+        // One thread: the kernel counts its calls, which several threads would split and race on (P3-T05).
+        using TernaryModel model = await TernaryModel.LoadAsync(_path, new ModelOptions { Threads = 1 }, _manifest, TestContext.Current.CancellationToken, kernel);
 
         // A 3-token reply feeds the prompt and 2 replied tokens; the next kernel call is the first one it never made.
         List<GeneratedToken> reference = await Collect(model.GenerateAsync(s_hello, Seeded(3), TestContext.Current.CancellationToken));

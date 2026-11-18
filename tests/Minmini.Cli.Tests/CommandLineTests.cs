@@ -180,6 +180,16 @@ public sealed class CommandLineTests : IDisposable
         Assert.DoesNotContain("secret-user", report, StringComparison.Ordinal);
         Assert.Contains($"<file {Path.GetFileName(_path)}>", report, StringComparison.Ordinal);
         Assert.Contains("<cache folder>", report, StringComparison.Ordinal);
+
+        // ADR-003: a benchmark names its thread count.
+        Assert.Matches(@"kernel scalar, \d+ threads", report);
+    }
+
+    [Fact]
+    public async Task The_thread_count_is_passed_on_and_reported()
+    {
+        Assert.Equal(CommandLine.Success, await Run("verify", "-m", _path, "--threads", "1"));
+        Assert.Contains("threads 1", _error.ToString(), StringComparison.Ordinal);
     }
 
     private sealed class ClosedWriter : StringWriter
@@ -218,6 +228,8 @@ public sealed class CommandLineTests : IDisposable
     [InlineData("run", "-m", "x.gguf", "stray")]
     [InlineData("bench", "-m", "x.gguf", "--runs", "0")]
     [InlineData("verify", "-m", "x.gguf", "-p", "Hi")]
+    [InlineData("run", "-m", "x.gguf", "-p", "Hi", "--threads", "0")]
+    [InlineData("run", "-m", "x.gguf", "-p", "Hi", "--threads", "100000")]
     public async Task A_wrong_command_line_is_a_usage_error_without_loading(params string[] args)
     {
         Assert.Equal(CommandLine.Usage, await Run(args));

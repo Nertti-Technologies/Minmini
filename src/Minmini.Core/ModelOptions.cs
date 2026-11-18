@@ -14,6 +14,13 @@ public sealed record ModelOptions
 
     /// <summary>Receives download progress, about once per MiB and at the end; not called when the model is cached.</summary>
     public IProgress<ModelDownloadProgress>? DownloadProgress { get; init; }
+
+    /// <summary>
+    /// Threads that compute each token, counting the generation's own thread; null means one per logical processor.
+    /// From 1 to <see cref="Environment.ProcessorCount"/>; otherwise MN4001. Concurrent generations share these
+    /// threads. The thread count does not change the output, only the speed.
+    /// </summary>
+    public int? Threads { get; init; }
 }
 
 /// <summary>How much of a model download has arrived.</summary>
@@ -36,7 +43,11 @@ public sealed record GenerationOptions
 /// <param name="Kernel">Ternary kernel in use.</param>
 /// <param name="ContextTokens">Longest conversation, in tokens, for this load.</param>
 /// <param name="VocabularySize">Number of token IDs.</param>
-public sealed record ModelInfo(string Name, string Kernel, int ContextTokens, int VocabularySize);
+public sealed record ModelInfo(string Name, string Kernel, int ContextTokens, int VocabularySize)
+{
+    /// <summary>Threads that compute each token, counting the generation's own thread (<see cref="ModelOptions.Threads"/>).</summary>
+    public int Threads { get; init; } = 1;
+}
 
 /// <summary>One generated token and the text it completes.</summary>
 /// <param name="Id">Token ID.</param>

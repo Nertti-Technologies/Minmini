@@ -246,10 +246,10 @@ await foreach (GeneratedToken token in model.GenerateAsync(
 | --- | --- |
 | `TernaryModel` | `LoadAsync(string path, …)`, `LoadAsync(ModelSource source, …)`, `GenerateAsync`, `Info`, `Tokenizer`, `Dispose`, `DisposeAsync` |
 | `ModelSource` | `FromFile(path)`, `FromHub(repository)` |
-| `ModelOptions` | `ContextTokens` (default: the model's), `CacheDirectory` (default: the per-user cache), `DownloadProgress` |
+| `ModelOptions` | `ContextTokens` (default: the model's), `CacheDirectory` (default: the per-user cache), `DownloadProgress`, `Threads` (default: one per logical processor; the output does not depend on it) |
 | `GenerationOptions` | `Sampling`, `MaxTokens` (default 512) |
 | `SamplingOptions` | `Temperature` 0.8, `TopK` 40, `TopP` 0.95, `RepetitionPenalty` 1 (off), `RepetitionWindow` 64, `Seed`; `SamplingOptions.Greedy` |
-| `ModelInfo` | `Name`, `Kernel`, `ContextTokens`, `VocabularySize` |
+| `ModelInfo` | `Name`, `Kernel`, `ContextTokens`, `VocabularySize`, `Threads` |
 | `GeneratedToken` | `Id`, `Text` |
 
 Several generations can run at once on one model; each holds a worker thread and its own KV cache, so hosts serving many users should limit how many run together. Disposing the model refuses new generations and releases its weights once the generations already running have finished, even if the model object is kept.
@@ -275,7 +275,7 @@ error MN1007: metadata key 'general.architecture' is missing. The file is not a 
 
 | Command | Does |
 | --- | --- |
-| `run -m <model> -p <prompt>` | Generates a reply. Options: `--system`, `--max-tokens`, `--temperature`, `--top-k`, `--top-p`, `--seed`, `--context`, `--cache`, `-q`/`--quiet`. |
+| `run -m <model> -p <prompt>` | Generates a reply. Options: `--system`, `--max-tokens`, `--temperature`, `--top-k`, `--top-p`, `--seed`, `--context`, `--threads`, `--cache`, `-q`/`--quiet`. |
 | `verify -m <model>` | Checks a model completely: structure, metadata, every tensor and the SHA-256. Downloads a hub model first if it is not cached. |
 | `bench -m <model>` | Times greedy generation following the project's benchmark method: warm-up runs discarded, then median, min, max and spread of time to first token, generation speed and peak memory, with the machine and command line. Options: `--prompt`, `--max-tokens`, `--runs` (default 10), `--warmup` (default 1). Prompt speed and kernel speed are not measured yet. |
 
@@ -354,7 +354,7 @@ Candidates for later releases, each subject to its own design decision:
 Of Minmini today:
 
 - **Correctness is not yet proven.** The parity comparisons against the reference have not run. Output on the official model looks right in manual checks, but that is not the standard this project uses.
-- **Slow.** Only the scalar kernel exists, prompts are processed one position at a time, and matrix products are single-threaded. No speed figures are published until Phase 3 benchmarks them properly.
+- **Slow.** Only the scalar kernel exists and prompts are processed one position at a time. Matrix products are split across threads (Phase 3 work, not yet gated or benchmarked). No speed figures are published until Phase 3 benchmarks them properly.
 - **No package yet.** Build from source.
 
 Of the model:

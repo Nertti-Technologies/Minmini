@@ -18,10 +18,12 @@ public sealed class TernaryModel : IDisposable, IAsyncDisposable
     private readonly BpeTokenizer _tokenizer;
     private readonly ChatTemplate _chat;
     private readonly int _contextTokens;
+    private readonly RowWorkers _workers;
 
-    private TernaryModel(BitNetWeights weights, ITernaryKernel kernel, BpeTokenizer tokenizer, ChatTemplate chat, ModelInfo info)
+    private TernaryModel(BitNetWeights weights, ITernaryKernel kernel, BpeTokenizer tokenizer, ChatTemplate chat, ModelInfo info, RowWorkers workers)
     {
         _weights = weights;
+        _workers = workers;
         _kernel = kernel;
         _tokenizer = tokenizer;
         _chat = chat;
@@ -73,6 +75,8 @@ public sealed class TernaryModel : IDisposable, IAsyncDisposable
             throw InvalidContextTokens(options.ContextTokens.Value, "2 to the model's context length");
         }
 
+        ValidateThreads(options);
+
         ModelManifestEntry entry = manifest.FindRepository(source.Repository!) ?? throw new DownloadException(
             DownloadErrorCodes.UnknownModel,
             $"the repository '{Printable(source.Repository!)}' holds no model Minmini supports. Use microsoft/bitnet-b1.58-2B-4T-gguf, or load a file.");
@@ -123,6 +127,8 @@ public sealed class TernaryModel : IDisposable, IAsyncDisposable
             throw InvalidContextTokens(options.ContextTokens.Value, "2 to the model's context length");
         }
 
+        ValidateThreads(options);
+
         // WaitAsync lets the caller go on cancellation even if the open itself is stuck in the operating system.
         return OnDedicatedThread(() => Load(path, options, manifest, kernel ?? KernelSelector.Select(), cancellationToken), cancellationToken).WaitAsync(cancellationToken);
     }
@@ -149,8 +155,10 @@ public sealed class TernaryModel : IDisposable, IAsyncDisposable
         BpeTokenizer tokenizer = BpeTokenizer.Create(reader.Tokenizer, entry.PreTokenizer);
         ChatTemplate chat = ChatTemplate.Create(tokenizer, entry.ChatFormat);
 
-        var info = new ModelInfo(entry.Name, kernel.Name, contextTokens, weights.Hyperparameters.VocabularySize);
-        return new TernaryModel(weights, kernel, tokenizer, chat, info);
+        // Created last, so a load that fails leaves no threads behind.
+        var workers = new RowWorkers(options.Threads ?? Environment.ProcessorCount);
+        var info = new ModelInfo(entry.Name, kernel.Name, contextTokens, weights.Hyperparameters.VocabularySize) { Threads = workers.Threads };
+        return new TernaryModel(weights, kernel, tokenizer, chat, info, workers);
     }
 
     /// <summary>
@@ -211,7 +219,13 @@ public sealed class TernaryModel : IDisposable, IAsyncDisposable
     /// its weights, so their memory is freed once generations already running have finished with them, even if the
     /// model object itself is kept.
     /// </summary>
-    public void Dispose() => Volatile.Write(ref _weights, null);
+    public void Dispose()
+    {
+        Volatile.Write(ref _weights, null);
+
+        // Generations still running finish on their own thread; the workers end once no work is left.
+        _workers.Dispose();
+    }
 
     /// <summary>Same as <see cref="Dispose"/>, for <c>await using</c>; nothing is awaited.</summary>
     public ValueTask DisposeAsync()
@@ -247,7 +261,7 @@ public sealed class TernaryModel : IDisposable, IAsyncDisposable
                     $"the conversation does not fit in the context of {_contextTokens} tokens, which must leave room for a reply. Shorten the conversation or load with a larger ContextTokens.");
             }
 
-            var pass = new ForwardPass(weights, _kernel, _contextTokens);
+            var pass = new ForwardPass(weights, _kernel, _contextTokens, workers: _workers);
 
             // The context bounds the history, however large MaxTokens is. The history feeds the repetition penalty and
             // holds text tokens only: penalising the prompt's control tokens would make ending the reply less likely
@@ -338,6 +352,14 @@ public sealed class TernaryModel : IDisposable, IAsyncDisposable
             }
         });
         return text.Length > Longest ? shown + "…" : shown;
+    }
+
+    private static void ValidateThreads(ModelOptions options)
+    {
+        if (options.Threads is int threads && (threads < 1 || threads > Environment.ProcessorCount))
+        {
+            throw new GenerationException(GenerationErrorCodes.InvalidOptions, $"Threads must be from 1 to {Environment.ProcessorCount} (this machine's logical processors), but is {threads}.");
+        }
     }
 
     private static GenerationException InvalidContextTokens(int value, string range) =>
