@@ -16,6 +16,12 @@ internal sealed class Sampler : ISampler
     private int[] _order = [];
     private double[] _weights = [];
 
+    // Built once and reused on every token, so sampling allocates nothing after the first call (P3-T07).
+    private readonly ScoreOrder _mostLikelyFirst;
+    private readonly ScoreOrder _leastLikelyFirst;
+    private readonly Comparison<int> _sortMostLikelyFirst;
+    private readonly PriorityQueue<int, int> _heap;
+
     /// <summary>Creates a sampler; throws MN4001 if an option is out of range.</summary>
     public Sampler(SamplingOptions options)
     {
@@ -23,6 +29,12 @@ internal sealed class Sampler : ISampler
         options.Validate();
         _options = options;
         _random = new SplitMix64(options.Seed ?? BitConverter.ToUInt64(RandomNumberGenerator.GetBytes(8)));
+        _mostLikelyFirst = new ScoreOrder(this, reversed: false);
+        _leastLikelyFirst = new ScoreOrder(this, reversed: true);
+        _heap = new PriorityQueue<int, int>(_leastLikelyFirst);
+
+        // Array.Sort with an IComparer wraps it in a new delegate on every call; a span sorted with this one does not.
+        _sortMostLikelyFirst = _mostLikelyFirst.Compare;
     }
 
     /// <inheritdoc />
@@ -125,8 +137,6 @@ internal sealed class Sampler : ISampler
     {
         int n = scores.Length;
         int k = _options.TopK == 0 ? n : Math.Min(_options.TopK, n);
-        float[] values = _scores;
-        Comparison<int> mostLikelyFirst = (a, b) => values[a] != values[b] ? values[b].CompareTo(values[a]) : a.CompareTo(b);
         if (k == n)
         {
             for (int i = 0; i < n; i++)
@@ -134,30 +144,46 @@ internal sealed class Sampler : ISampler
                 _order[i] = i;
             }
 
-            Array.Sort(_order, 0, n, Comparer<int>.Create(mostLikelyFirst));
+            _order.AsSpan(0, n).Sort(_sortMostLikelyFirst);
             return n;
         }
 
         // The k best in a heap whose root is the worst of them: n log k rather than sorting the whole vocabulary.
-        var heap = new PriorityQueue<int, int>(k, Comparer<int>.Create((a, b) => mostLikelyFirst(b, a)));
+        _heap.Clear();
         for (int i = 0; i < n; i++)
         {
-            if (heap.Count < k)
+            if (_heap.Count < k)
             {
-                heap.Enqueue(i, i);
+                _heap.Enqueue(i, i);
             }
-            else if (mostLikelyFirst(i, heap.Peek()) < 0)
+            else if (_mostLikelyFirst.Compare(i, _heap.Peek()) < 0)
             {
-                heap.DequeueEnqueue(i, i);
+                _heap.DequeueEnqueue(i, i);
             }
         }
 
         for (int c = k - 1; c >= 0; c--)
         {
-            _order[c] = heap.Dequeue();
+            _order[c] = _heap.Dequeue();
         }
 
         return k;
+    }
+
+    // Orders token IDs by the sampler's current scores, most likely first and the lower ID first among equals, or the
+    // reverse. Reads the scores array at each comparison, because it is replaced when a longer vocabulary arrives.
+    private sealed class ScoreOrder(Sampler sampler, bool reversed) : IComparer<int>
+    {
+        public int Compare(int a, int b)
+        {
+            if (reversed)
+            {
+                (a, b) = (b, a);
+            }
+
+            float[] values = sampler._scores;
+            return values[a] != values[b] ? values[b].CompareTo(values[a]) : a.CompareTo(b);
+        }
     }
 
     private static int ArgMax(ReadOnlySpan<float> scores)

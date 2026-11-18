@@ -91,6 +91,41 @@ internal sealed class ForwardPass
     /// </summary>
     public ReadOnlySpan<float> Next(int token)
     {
+        Process(token);
+        TransformerMath.RmsNorm(_x, _weights.OutputNorm, _p.RmsNormEpsilon, _normed);
+        int e = _p.EmbeddingLength;
+        for (int t = 0; t < _p.VocabularySize; t++)
+        {
+            _logits[t] = TransformerMath.Dot(_weights.Embedding.AsSpan(t * e, e), _normed);
+            if (!float.IsFinite(_logits[t]))
+            {
+                // Weights are checked to be finite at load, so only values too large for float arithmetic get here.
+                throw new GenerationException(
+                    GenerationErrorCodes.NonFiniteLogits,
+                    $"the model produced a logit that is not a finite number at position {Position}. Its weights are out of range; the file is corrupt or not a supported model. Use the published BitNet b1.58 GGUF file.");
+            }
+        }
+
+        _cache.Commit();
+        return _logits;
+    }
+
+    /// <summary>
+    /// Processes one token at the next position without computing logits: for prompt tokens whose successor is
+    /// already known. The output head is a vocabulary-by-embedding product (128,256 by 2,560 for the official model),
+    /// which only the last prompt position needs (P2-R3e).
+    /// </summary>
+    public void Advance(int token)
+    {
+        Process(token);
+        _cache.Commit();
+    }
+
+    // Runs every block for the token at the next position, writing its keys and values into the reserved cache
+    // position. The caller commits that position once nothing else can fail, so a failed token leaves the cache as
+    // it was.
+    private void Process(int token)
+    {
         if ((uint)token >= (uint)_p.VocabularySize)
         {
             throw new ArgumentOutOfRangeException(nameof(token), token, $"Token IDs run from 0 to {_p.VocabularySize - 1}.");
@@ -115,22 +150,6 @@ internal sealed class ForwardPass
             Attention(b, _weights.Blocks[b]);
             FeedForward(_weights.Blocks[b]);
         }
-
-        TransformerMath.RmsNorm(_x, _weights.OutputNorm, _p.RmsNormEpsilon, _normed);
-        for (int t = 0; t < _p.VocabularySize; t++)
-        {
-            _logits[t] = TransformerMath.Dot(_weights.Embedding.AsSpan(t * e, e), _normed);
-            if (!float.IsFinite(_logits[t]))
-            {
-                // Weights are checked to be finite at load, so only values too large for float arithmetic get here.
-                throw new GenerationException(
-                    GenerationErrorCodes.NonFiniteLogits,
-                    $"the model produced a logit that is not a finite number at position {Position}. Its weights are out of range; the file is corrupt or not a supported model. Use the published BitNet b1.58 GGUF file.");
-            }
-        }
-
-        _cache.Commit();
-        return _logits;
     }
 
     private void Attention(int blockIndex, BitNetBlock block)

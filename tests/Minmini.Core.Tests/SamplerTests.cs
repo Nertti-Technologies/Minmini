@@ -147,6 +147,53 @@ public sealed class SamplerTests
     public void Out_of_range_options_are_mn4001(SamplingOptions options) =>
         Assert.Equal(GenerationErrorCodes.InvalidOptions, Assert.Throws<GenerationException>(() => new Sampler(options)).Code);
 
+    public static TheoryData<SamplingOptions> EveryPath() =>
+    [
+        SamplingOptions.Greedy,
+        new SamplingOptions { Seed = 3 },
+        new SamplingOptions { Seed = 3, TopK = 0 },
+        new SamplingOptions { Seed = 3, TopK = 5, TopP = 0.5f, RepetitionPenalty = 1.3f, RepetitionWindow = 4 },
+    ];
+
+    // P3-T07 / P2-R3e: after the first call has sized its buffers, sampling allocates nothing per token.
+    [Theory]
+    [MemberData(nameof(EveryPath))]
+    public void Steady_state_sampling_allocates_nothing(SamplingOptions options)
+    {
+        float[] logits = [.. Enumerable.Range(0, 300).Select(i => MathF.Sin(i * 0.37f) * 4f)];
+        int[] history = [1, 5, 9, 5, 200];
+        var sampler = new Sampler(options);
+        sampler.Sample(logits, history);
+        long before = GC.GetAllocatedBytesForCurrentThread();
+        for (int i = 0; i < 20; i++)
+        {
+            sampler.Sample(logits, history);
+        }
+
+        Assert.Equal(0, GC.GetAllocatedBytesForCurrentThread() - before);
+    }
+
+    // The reused heap and comparers must give the same draws as fresh ones.
+    [Theory]
+    [MemberData(nameof(EveryPath))]
+    public void A_reused_sampler_draws_like_a_fresh_one(SamplingOptions options)
+    {
+        float[][] steps = [.. Enumerable.Range(0, 12).Select(s => Enumerable.Range(0, 300).Select(i => MathF.Cos((i + s) * 0.21f) * 3f).ToArray())];
+        var reused = new Sampler(options);
+        int[] once = [.. steps.Select(l => reused.Sample(l, [2, 4]))];
+        int[] fresh = [.. steps.Select((l, i) =>
+        {
+            var s = new Sampler(options);
+            for (int j = 0; j < i; j++)
+            {
+                s.Sample(steps[j], [2, 4]);
+            }
+
+            return s.Sample(l, [2, 4]);
+        })];
+        Assert.Equal(fresh, once);
+    }
+
     [Fact]
     public void Logits_are_not_modified()
     {

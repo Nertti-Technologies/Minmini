@@ -159,6 +159,49 @@ public sealed class ForwardPassTests
         Assert.Equal(GenerationErrorCodes.NonFiniteLogits, Assert.Throws<GenerationException>(() => pass.Next(1)).Code);
     }
 
+    // P3-T07 / P2-R3e: prompt positions before the last skip the output head; the cache, and so every later logit,
+    // must be exactly what Next would have left.
+    [Fact]
+    public void Advancing_without_logits_leaves_the_same_state_as_next()
+    {
+        int[] tokens = [1, 7, 3, 6, 5, 2];
+        float[][] reference = Run(s_tiny, tokens);
+        var pass = new ForwardPass(s_tiny, new ScalarTernaryKernel());
+        for (int i = 0; i < tokens.Length - 1; i++)
+        {
+            pass.Advance(tokens[i]);
+        }
+
+        Assert.Equal(tokens.Length - 1, pass.Position);
+        Assert.Equal(reference[^1], pass.Next(tokens[^1]).ToArray());
+    }
+
+    [Fact]
+    public void A_failed_advance_leaves_the_cache_unchanged()
+    {
+        var pass = new ForwardPass(s_tiny, new ScalarTernaryKernel(), contextLength: 2);
+        pass.Advance(1);
+        Assert.Throws<ArgumentOutOfRangeException>(() => pass.Advance(-1));
+        Assert.Equal(1, pass.Position);
+    }
+
+    // P3-T07: once the cache has room, processing a token allocates nothing.
+    [Fact]
+    public void Steady_state_tokens_allocate_nothing()
+    {
+        var pass = new ForwardPass(s_tiny, new ScalarTernaryKernel(), initialCapacity: 16);
+        pass.Next(1);
+        pass.Advance(2);
+        long before = GC.GetAllocatedBytesForCurrentThread();
+        for (int i = 0; i < 6; i++)
+        {
+            pass.Advance(i);
+            pass.Next(7 - i);
+        }
+
+        Assert.Equal(0, GC.GetAllocatedBytesForCurrentThread() - before);
+    }
+
     private static int ArgMax(IReadOnlyList<float> values) => values.Select((v, i) => (v, i)).MaxBy(p => p.v).i;
 
     private static int ArgMax(IReadOnlyList<double> values) => values.Select((v, i) => (v, i)).MaxBy(p => p.v).i;

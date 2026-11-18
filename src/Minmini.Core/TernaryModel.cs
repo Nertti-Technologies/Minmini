@@ -230,11 +230,24 @@ public sealed class TernaryModel : IDisposable, IAsyncDisposable
             // holds text tokens only: penalising the prompt's control tokens would make ending the reply less likely
             // (P2-R3c). Replied tokens are never control tokens, because any control token ends the reply.
             var history = new List<int>((int)Math.Min(_contextTokens, (long)prompt.Count + maxTokens));
-            float[] logits = [];
-            foreach (int token in prompt)
+
+            // Only the last prompt position needs logits; the others skip the output head (P2-R3e). The logits are
+            // the pass's own buffer, read by the sampler before the next token overwrites it, so nothing is copied
+            // per token (P3-T07). The chat format always yields at least the begin-of-text token.
+            ReadOnlySpan<float> logits = default;
+            for (int i = 0; i < prompt.Count; i++)
             {
                 cancellationToken.ThrowIfCancellationRequested();
-                logits = pass.Next(token).ToArray();
+                int token = prompt[i];
+                if (i < prompt.Count - 1)
+                {
+                    pass.Advance(token);
+                }
+                else
+                {
+                    logits = pass.Next(token);
+                }
+
                 if (!_chat.EndsReply(token))
                 {
                     history.Add(token);
@@ -268,7 +281,7 @@ public sealed class TernaryModel : IDisposable, IAsyncDisposable
                         $"the conversation reached the context length of {_contextTokens} tokens before the reply ended. Load with a larger ContextTokens or shorten the conversation.");
                 }
 
-                logits = pass.Next(next).ToArray();
+                logits = pass.Next(next);
             }
 
             Flush(decoder, last, writer);
