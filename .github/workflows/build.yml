@@ -4,8 +4,9 @@ name: Publish
 # Coupled to the nuget.org trusted-publishing policy, which names this file (build.yml) and the
 # environment (production); renaming either stops publishing until the policy is edited to match.
 # The production environment accepts only main and v* tags; it has no required reviewer (the plan
-# does not offer one for private repositories). The guard is a tag ruleset that lets only
-# repository admins create, move or delete v* tags.
+# does not offer one for private repositories). The guards are a tag ruleset that lets only
+# repository admins create, move or delete v* tags, and the check below that the tagged commit is
+# on main.
 #
 # For now it publishes only the placeholder packages in build/placeholders, which hold the IDs.
 on:
@@ -25,9 +26,20 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
+      # Full history, so the next step can see main.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          fetch-depth: 0
+
+      # A tag can point at any commit, including one never pushed to main. Only commits on main
+      # publish, and the main ruleset admits a commit only after CI has passed on it.
+      - name: Check the tagged commit is on main
+        run: |
+          if ! git merge-base --is-ancestor "$GITHUB_SHA" origin/main; then
+            echo "Commit $GITHUB_SHA is not on main; nothing is published." >&2
+            exit 1
+          fi
 
       - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
         with:
