@@ -186,3 +186,66 @@ public sealed class TokenStreamDecoderTests
     public void Control_tokens_stream_as_their_text() =>
         Assert.Equal("<|eot_id|>", s_tokenizer.CreateStreamDecoder().Append(256));
 }
+
+/// <summary>P1-R3a, P2 code m4 / security L1: a hand-built description is checked, never trusted.</summary>
+public sealed class HandBuiltMetadataTests
+{
+    private static readonly string[] s_bytes = [.. Enumerable.Range(0, 256).Select(b => ByteLevel.ToChar((byte)b).ToString())];
+    private static readonly TokenType[] s_normal = [.. s_bytes.Select(_ => TokenType.Normal)];
+
+    public static TheoryData<TokenizerMetadata> Broken() =>
+    [
+        new TokenizerMetadata("gpt2", null, s_bytes, s_normal[..255], [], 0, 1, true, null),
+        new TokenizerMetadata("gpt2", null, [null!, .. s_bytes[1..]], s_normal, [], 0, 1, true, null),
+        new TokenizerMetadata("gpt2", null, s_bytes, [(TokenType)99, .. s_normal[1..]], [], 0, 1, true, null),
+        new TokenizerMetadata("gpt2", null, s_bytes, s_normal, [null!], 0, 1, true, null),
+        new TokenizerMetadata("gpt2", null, s_bytes, s_normal, [], 9_999, 1, true, null),
+        new TokenizerMetadata("gpt2", null, s_bytes, s_normal, [], 0, -5, true, null),
+        new TokenizerMetadata("gpt2", null, [.. s_bytes, ""], [.. s_normal, TokenType.Control], [], 0, 1, true, null),
+        new TokenizerMetadata("gpt2", null, [], [], [], 0, 0, true, null),
+    ];
+
+    [Theory]
+    [MemberData(nameof(Broken))]
+    public void Is_refused_with_mn2003(TokenizerMetadata metadata) =>
+        Assert.Equal(TokenizerErrorCodes.Vocabulary, Assert.Throws<TokenizerException>(() => BpeTokenizer.Create(metadata, PreTokenizer.Llama3)).Code);
+}
+
+/// <summary>P2 security H1: encoding against a token budget stops early and can be cancelled.</summary>
+public sealed class BudgetedEncodingTests
+{
+    private static readonly string[] s_bytes = [.. Enumerable.Range(0, 256).Select(b => ByteLevel.ToChar((byte)b).ToString())];
+
+    // Longest ordinary token: "aaaa", 4 bytes.
+    private static readonly BpeTokenizer s_tokenizer = BpeTokenizer.Create(
+        new TokenizerMetadata("gpt2", null, [.. s_bytes, "aa", "aaaa"], [.. s_bytes.Select(_ => TokenType.Normal), TokenType.Normal, TokenType.Normal], ["a a", "aa aa"], 0, 1, true, null),
+        PreTokenizer.Llama3);
+
+    [Fact]
+    public void The_longest_token_bounds_the_bytes_per_token() => Assert.Equal(4, s_tokenizer.LongestTokenBytes);
+
+    [Fact]
+    public void Text_that_fits_matches_unbudgeted_encoding()
+    {
+        var output = new List<int>();
+        Assert.True(s_tokenizer.TryEncode("aaaa aa b", output, 5, CancellationToken.None));
+        Assert.Equal(s_tokenizer.Encode("aaaa aa b"), output);
+    }
+
+    [Theory]
+    [InlineData(17)] // over 4 x 4 characters: refused before splitting
+    [InlineData(9)] // one 9-byte piece needs at least 3 tokens: refused before merging
+    public void Text_over_the_budget_is_refused(int letters)
+    {
+        var output = new List<int>();
+        Assert.False(s_tokenizer.TryEncode(new string('a', letters), output, letters == 17 ? 4 : 2, CancellationToken.None));
+    }
+
+    [Fact]
+    public void Encoding_checks_cancellation()
+    {
+        using var cancelled = new CancellationTokenSource();
+        cancelled.Cancel();
+        Assert.Throws<OperationCanceledException>(() => s_tokenizer.TryEncode("a b", [], 10, cancelled.Token));
+    }
+}

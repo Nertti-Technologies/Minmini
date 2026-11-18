@@ -1,5 +1,5 @@
 using System.Runtime.CompilerServices;
-using System.Security.Cryptography;
+using System.Runtime.InteropServices;
 using System.Threading.Channels;
 using Minmini.Gguf;
 using Minmini.Kernels;
@@ -15,6 +15,7 @@ public sealed class TernaryModel : IDisposable
 {
     private readonly BitNetWeights _weights;
     private readonly ITernaryKernel _kernel;
+    private readonly BpeTokenizer _tokenizer;
     private readonly ChatTemplate _chat;
     private readonly int _contextTokens;
     private volatile bool _disposed;
@@ -23,7 +24,7 @@ public sealed class TernaryModel : IDisposable
     {
         _weights = weights;
         _kernel = kernel;
-        Tokenizer = tokenizer;
+        _tokenizer = tokenizer;
         _chat = chat;
         Info = info;
         _contextTokens = info.ContextTokens;
@@ -33,68 +34,71 @@ public sealed class TernaryModel : IDisposable
     public ModelInfo Info { get; }
 
     /// <summary>The model's tokenizer.</summary>
-    public ITokenizer Tokenizer { get; }
+    public ITokenizer Tokenizer => _tokenizer;
 
     /// <summary>
-    /// Loads a model file: validates it (MN1xxx), checks its SHA-256 against the shipped manifest to choose its
-    /// tokenizer and chat format (MN2xxx if it is not listed), and loads its weights. Runs on dedicated threads.
+    /// Loads a model file on a dedicated thread: validates it (MN1xxx), refuses a file whose size or SHA-256 matches
+    /// no entry in the shipped manifest (MN1011), and loads its weights. The file is read once, and the SHA-256 is of
+    /// exactly the bytes loaded (decision 27). If <paramref name="cancellationToken"/> is cancelled the task ends at
+    /// once, even while the operating system is still opening the file.
     /// </summary>
     public static Task<TernaryModel> LoadAsync(string path, ModelOptions? options = null, CancellationToken cancellationToken = default) =>
         LoadAsync(path, options, ModelManifest.Shipped, cancellationToken);
 
-    internal static async Task<TernaryModel> LoadAsync(string path, ModelOptions? options, ModelManifest manifest, CancellationToken cancellationToken)
+    internal static Task<TernaryModel> LoadAsync(string path, ModelOptions? options, ModelManifest manifest, CancellationToken cancellationToken)
     {
         ArgumentException.ThrowIfNullOrEmpty(path);
         options ??= new ModelOptions();
-
-        // Hashing and loading both read the whole file, so they run side by side; if either fails, the other stops.
-        using var failFast = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-        Task<string> hash = OnDedicatedThread(() => Sha256(path, failFast.Token), failFast.Token);
-        Task<(BitNetWeights, TokenizerMetadata)> load = OnDedicatedThread(
-            () =>
-            {
-                using IModelFile file = ModelFile.Open(path);
-                return (BitNetWeights.Load(file, failFast.Token), file.Tokenizer);
-            },
-            failFast.Token);
-        foreach (Task task in (Task[])[hash, load])
+        if (options.ContextTokens is < 2)
         {
-            _ = task.ContinueWith(_ => failFast.Cancel(), CancellationToken.None, TaskContinuationOptions.OnlyOnFaulted, TaskScheduler.Default);
+            throw InvalidContextTokens(options.ContextTokens.Value, "2 to the model's context length");
         }
 
-        // A failure surfaces as itself; the other task's resulting cancellation is not reported over it.
-        await Task.WhenAll(hash, load).ConfigureAwait(false);
-        string sha256 = hash.Result;
-        (BitNetWeights weights, TokenizerMetadata tokenizerMetadata) = load.Result;
+        // WaitAsync lets the caller go on cancellation even if the open itself is stuck in the operating system.
+        return OnDedicatedThread(() => Load(path, options, manifest, cancellationToken), cancellationToken).WaitAsync(cancellationToken);
+    }
 
-        ModelManifestEntry? entry = manifest.Find(sha256);
-        BpeTokenizer tokenizer = BpeTokenizer.Create(tokenizerMetadata, entry?.PreTokenizer);
+    private static TernaryModel Load(string path, ModelOptions options, ModelManifest manifest, CancellationToken cancellationToken)
+    {
+        using ModelFileReader reader = ModelFileReader.Open(path);
 
-        // Without a manifest entry this throws MN2004, so the entry exists from here on.
-        ChatTemplate chat = ChatTemplate.Create(tokenizer, entry?.ChatFormat);
-        string name = entry?.Name ?? throw new System.Diagnostics.UnreachableException();
+        // Everything that can be decided from the header is decided before about a gigabyte of weights is read.
+        if (!manifest.HasLength(reader.Length))
+        {
+            throw NotInManifest("its size");
+        }
 
-        int modelContext = weights.Hyperparameters.ContextLength;
+        int modelContext = reader.Hyperparameters.ContextLength;
         int contextTokens = options.ContextTokens ?? modelContext;
-        if (contextTokens < 2 || contextTokens > modelContext)
+        if (contextTokens > modelContext)
         {
-            throw new GenerationException(
-                GenerationErrorCodes.InvalidOptions,
-                $"ContextTokens must be from 2 to the model's context length ({modelContext}), but is {contextTokens}.");
+            throw InvalidContextTokens(contextTokens, $"2 to the model's context length ({modelContext})");
         }
+
+        (BitNetWeights weights, string sha256) = BitNetWeights.Read(reader, cancellationToken);
+        ModelManifestEntry entry = manifest.Find(sha256) ?? throw NotInManifest("its SHA-256");
+        BpeTokenizer tokenizer = BpeTokenizer.Create(reader.Tokenizer, entry.PreTokenizer);
+        ChatTemplate chat = ChatTemplate.Create(tokenizer, entry.ChatFormat);
 
         var kernel = new ScalarTernaryKernel();
-        var info = new ModelInfo(name, kernel.Name, contextTokens, weights.Hyperparameters.VocabularySize);
+        var info = new ModelInfo(entry.Name, kernel.Name, contextTokens, weights.Hyperparameters.VocabularySize);
         return new TernaryModel(weights, kernel, tokenizer, chat, info);
     }
 
     /// <summary>
-    /// Generates the assistant's reply to a conversation, token by token. The stream ends at an end-of-turn token or
-    /// after <see cref="GenerationOptions.MaxTokens"/>. A prompt that does not fit in the context is MN4002; if the
-    /// context fills during the reply, every token so far is delivered and then MN4002 is thrown.
+    /// Generates the assistant's reply to a conversation, token by token. The stream ends when the model produces a
+    /// control token (decision 28) or after <see cref="GenerationOptions.MaxTokens"/>. A conversation that does not
+    /// fit in the context is MN4002, found while it is encoded on the worker thread, so the caller's thread is never
+    /// held; if the context fills during the reply, every token so far is delivered and then MN4002 is thrown.
     /// </summary>
+    /// <remarks>
+    /// Like any async iterator, nothing is checked or started until the first <c>MoveNextAsync</c>. Dispose the
+    /// enumerator (<c>await foreach</c> does): an enumerator dropped without disposal leaves its worker running until
+    /// the reply ends. Each generation holds a thread and a key-value cache, so hosts serving many users should limit
+    /// how many run at once.
+    /// </remarks>
     public async IAsyncEnumerable<GeneratedToken> GenerateAsync(
-        IReadOnlyList<ChatMessage> messages,
+        IReadOnlyList<ChatTurn> messages,
         GenerationOptions? options = null,
         [EnumeratorCancellation] CancellationToken cancellationToken = default)
     {
@@ -107,17 +111,9 @@ public sealed class TernaryModel : IDisposable
         }
 
         var sampler = new Sampler(options.Sampling);
-        IReadOnlyList<int> prompt = _chat.Encode(messages);
-        if (prompt.Count >= _contextTokens)
-        {
-            throw new GenerationException(
-                GenerationErrorCodes.ContextFull,
-                $"the prompt is {prompt.Count} tokens; the context holds {_contextTokens}, which must leave room for a reply. Shorten the conversation or load with a larger ContextTokens.");
-        }
-
         Channel<GeneratedToken> channel = Channel.CreateUnbounded<GeneratedToken>(new UnboundedChannelOptions { SingleReader = true, SingleWriter = true });
         using var stop = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-        Task worker = OnDedicatedThread(() => Generate(prompt, sampler, options.MaxTokens, channel.Writer, stop.Token), CancellationToken.None);
+        Task worker = OnDedicatedThread(() => Generate(messages, sampler, options.MaxTokens, channel.Writer, stop.Token), CancellationToken.None);
         try
         {
             await foreach (GeneratedToken token in channel.Reader.ReadAllAsync(cancellationToken).ConfigureAwait(false))
@@ -145,13 +141,24 @@ public sealed class TernaryModel : IDisposable
     /// <summary>Releases the model. Generations already running finish with the weights they hold.</summary>
     public void Dispose() => _disposed = true;
 
-    // Runs on the worker thread: prompt, then one token per step until a stop token, the limit, or cancellation.
-    private void Generate(IReadOnlyList<int> prompt, Sampler sampler, int maxTokens, ChannelWriter<GeneratedToken> writer, CancellationToken cancellationToken)
+    // Runs on the worker thread: encode, prompt, then one token per step until a control token, the limit, or
+    // cancellation.
+    private void Generate(IReadOnlyList<ChatTurn> messages, Sampler sampler, int maxTokens, ChannelWriter<GeneratedToken> writer, CancellationToken cancellationToken)
     {
         try
         {
+            // At least one position must be left for the reply.
+            if (!_chat.TryEncode(messages, _contextTokens - 1, cancellationToken, out IReadOnlyList<int> prompt))
+            {
+                throw new GenerationException(
+                    GenerationErrorCodes.ContextFull,
+                    $"the conversation does not fit in the context of {_contextTokens} tokens, which must leave room for a reply. Shorten the conversation or load with a larger ContextTokens.");
+            }
+
             var pass = new ForwardPass(_weights, _kernel, _contextTokens);
-            var history = new List<int>(prompt.Count + maxTokens);
+
+            // The context bounds the history, however large MaxTokens is.
+            var history = new List<int>((int)Math.Min(_contextTokens, (long)prompt.Count + maxTokens));
             float[] logits = [];
             foreach (int token in prompt)
             {
@@ -160,13 +167,13 @@ public sealed class TernaryModel : IDisposable
                 history.Add(token);
             }
 
-            TokenStreamDecoder decoder = Tokenizer.CreateStreamDecoder();
+            TokenStreamDecoder decoder = _tokenizer.CreateStreamDecoder();
             int last = -1;
             for (int produced = 0; produced < maxTokens; produced++)
             {
                 cancellationToken.ThrowIfCancellationRequested();
-                int next = sampler.Sample(logits, System.Runtime.InteropServices.CollectionsMarshal.AsSpan(history));
-                if (_chat.StopTokens.Contains(next))
+                int next = sampler.Sample(logits, CollectionsMarshal.AsSpan(history));
+                if (_chat.EndsReply(next))
                 {
                     break;
                 }
@@ -208,28 +215,12 @@ public sealed class TernaryModel : IDisposable
         }
     }
 
-    // Hashes in 1 MiB chunks on the calling (dedicated) thread, checking cancellation between chunks.
-    private static string Sha256(string path, CancellationToken cancellationToken)
-    {
-        try
-        {
-            using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read, bufferSize: 0, FileOptions.SequentialScan);
-            using var sha = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
-            byte[] buffer = new byte[1 << 20];
-            int read;
-            while ((read = stream.Read(buffer)) > 0)
-            {
-                cancellationToken.ThrowIfCancellationRequested();
-                sha.AppendData(buffer, 0, read);
-            }
+    private static GenerationException InvalidContextTokens(int value, string range) =>
+        new(GenerationErrorCodes.InvalidOptions, $"ContextTokens must be from {range}, but is {value}.");
 
-            return Convert.ToHexStringLower(sha.GetHashAndReset());
-        }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
-        {
-            throw new ModelFileException(ModelFileErrorCodes.Io, $"the model file could not be read: {ex.Message} Check that the file exists and is readable.", ex);
-        }
-    }
+    private static ModelFileException NotInManifest(string what) => new(
+        ModelFileErrorCodes.NotInManifest,
+        $"the file is a valid model file, but {what} matches no model Minmini supports. Use the published BitNet b1.58 GGUF file.");
 
     // CPU-bound work gets its own thread, so a long load or generation never holds a thread-pool thread.
     private static Task<T> OnDedicatedThread<T>(Func<T> work, CancellationToken cancellationToken) =>

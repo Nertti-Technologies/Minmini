@@ -64,10 +64,17 @@ public sealed class SequenceParityHarnessTests : IDisposable
     public void Dispose() => Directory.Delete(_root, recursive: true);
 
     // Writes a capture whose reference is our own greedy output, after `alter` changes the token list.
-    private GoldenFixtures Write(Func<int[], int[]>? alter = null, string? stopType = "limit", Func<float[], float[]>? alterFullPrecision = null)
+    private GoldenFixtures Write(Func<int[], int[]>? alter = null, string? stopType = "limit", Func<float[], float[]>? alterFullPrecision = null, uint? endOfSequence = null, int promptCount = 2)
     {
         Directory.CreateDirectory(Path.Combine(_root, "models"));
-        byte[] model = GgufBuilder.TinyBitNet().Build();
+        GgufBuilder builder = GgufBuilder.TinyBitNet();
+        if (endOfSequence is { } eos)
+        {
+            // Metadata only: the weights, and so the generated tokens, stay the same.
+            builder = builder.Without("tokenizer.ggml.eos_token_id").AddUInt32("tokenizer.ggml.eos_token_id", eos);
+        }
+
+        byte[] model = builder.Build();
         string modelPath = Path.Combine(_root, "models", GoldenFixtures.ModelFileName);
         File.WriteAllBytes(modelPath, model);
         BitNetWeights weights;
@@ -76,7 +83,7 @@ public sealed class SequenceParityHarnessTests : IDisposable
             weights = BitNetWeights.Load(file, TestContext.Current.CancellationToken);
         }
 
-        string[] ids = ["p01-short", "p02-longer"];
+        string[] ids = new[] { "p01-short", "p02-longer" }[..promptCount];
         int[][] prompts = [[1, 5], [3, 1, 4, 1, 5]];
         for (int i = 0; i < ids.Length; i++)
         {
@@ -144,20 +151,32 @@ public sealed class SequenceParityHarnessTests : IDisposable
         Assert.Equal(["p01-short", "p02-longer"], SequenceParity.ReferenceFailures(results));
     }
 
-    [Fact]
-    public void A_reference_that_stopped_at_an_end_token_requires_ours_to_stop_there()
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void A_reference_that_stopped_at_an_end_token_requires_ours_to_stop_there(bool oursStops)
     {
-        // The tiny model's end token is 1. Claim the reference stopped after 3 tokens; ours must then produce 1.
-        IReadOnlyList<PromptParity> results = Run(Write(t => t[..3], stopType: "eos"));
-        foreach (PromptParity r in results)
-        {
-            GoldenPrompt prompt = new GoldenFixtures(_root).Load(r.Id);
-            Assert.Equal(3, prompt.GreedyTokens.Length);
-        }
+        // Our 4th greedy token, from a first capture of our own output.
+        int fourth = Write(promptCount: 1).Load("p01-short").GreedyTokens[3];
+        Directory.Delete(_root, recursive: true);
 
-        IReadOnlyList<string> failures = SequenceParity.ReferenceFailures(results);
-        Assert.All(results, r => Assert.True(r.ReferenceDivergence is null or 3));
-        Assert.Equal(results.Where(r => r.ReferenceDivergence == 3).Select(r => r.Id), failures);
+        // The reference stopped after 3 tokens at an end token; the file's end token is our 4th token or another.
+        uint eos = (uint)(oursStops ? fourth : (fourth + 1) % 8);
+        IReadOnlyList<PromptParity> results = Run(Write(t => t[..3], stopType: "eos", endOfSequence: eos, promptCount: 1));
+        Assert.Equal(oursStops ? null : 3, results[0].ReferenceDivergence);
+        Assert.Equal(oursStops ? [] : ["p01-short"], SequenceParity.ReferenceFailures(results));
+    }
+
+    [Fact]
+    public void A_capture_without_a_stop_reason_is_refused() =>
+        Assert.Throws<InvalidDataException>(() => Run(Write(stopType: null)));
+
+    [Fact]
+    public void Full_precision_logits_missing_for_one_prompt_fail_comparison_3()
+    {
+        GoldenFixtures fixtures = Write();
+        File.Delete(Path.Combine(_root, "reference", "p02-longer", "fp_logits.f32"));
+        Assert.Equal(["p02-longer"], SequenceParity.FullPrecisionFailures(Run(fixtures)));
     }
 
     [Fact]

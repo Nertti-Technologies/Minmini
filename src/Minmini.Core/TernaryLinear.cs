@@ -9,12 +9,15 @@ namespace Minmini.Core;
 /// </summary>
 internal sealed class TernaryLinear
 {
-    private readonly byte[] _packed;
+    // The tensor's bytes as read: packed rows, then the 32-byte scale block.
+    private readonly byte[] _bytes;
+    private readonly int _packedLength;
     private readonly float _scale;
 
-    private TernaryLinear(byte[] packed, float scale, int inputs, int outputs)
+    private TernaryLinear(byte[] bytes, float scale, int inputs, int outputs)
     {
-        _packed = packed;
+        _bytes = bytes;
+        _packedLength = bytes.Length - TensorInfo.I2SScaleBlockBytes;
         _scale = scale;
         Inputs = inputs;
         Outputs = outputs;
@@ -25,21 +28,20 @@ internal sealed class TernaryLinear
     public int Outputs { get; }
 
     /// <summary>Packed rows, for tests that check the arithmetic independently.</summary>
-    internal ReadOnlySpan<byte> Packed => _packed;
+    internal ReadOnlySpan<byte> Packed => _bytes.AsSpan(0, _packedLength);
 
     /// <summary>The tensor's weight scale.</summary>
     internal float Scale => _scale;
 
-    /// <summary>Copies the tensor, reads its scale and checks every code; MN1010 on invalid data.</summary>
-    public static TernaryLinear Load(IModelFile model, string name)
+    /// <summary>
+    /// Takes ownership of a tensor's bytes as read from the file, reads its scale and checks every code; MN1010 on
+    /// invalid data.
+    /// </summary>
+    public static TernaryLinear FromTensor(TensorInfo tensor, byte[] bytes)
     {
-        TensorInfo tensor = model.GetTensor(name);
-        byte[] bytes = new byte[tensor.ByteLength];
-        model.CopyTensor(tensor, bytes);
-        float scale = I2SWeights.ReadScale(bytes, name);
-        byte[] packed = bytes[..^TensorInfo.I2SScaleBlockBytes];
-        I2SWeights.ValidateCodes(packed, name);
-        return new TernaryLinear(packed, scale, (int)tensor.Shape[0], (int)tensor.Shape[1]);
+        float scale = I2SWeights.ReadScale(bytes, tensor.Name);
+        I2SWeights.ValidateCodes(bytes.AsSpan(0, bytes.Length - TensorInfo.I2SScaleBlockBytes), tensor.Name);
+        return new TernaryLinear(bytes, scale, (int)tensor.Shape[0], (int)tensor.Shape[1]);
     }
 
     /// <summary>Computes output = W input. <paramref name="quantized"/> and <paramref name="dots"/> are scratch space.</summary>
@@ -48,7 +50,7 @@ internal sealed class TernaryLinear
         Span<sbyte> q = quantized[..Inputs];
         Span<int> d = dots[..Outputs];
         float activationScale = ActivationQuantizer.Quantize(input, q);
-        kernel.MultiplyRows(_packed, q, d);
+        kernel.MultiplyRows(Packed, q, d);
         for (int r = 0; r < Outputs; r++)
         {
             output[r] = ActivationQuantizer.Rescale(d[r], activationScale, _scale);

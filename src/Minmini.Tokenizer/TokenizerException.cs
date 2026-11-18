@@ -1,3 +1,5 @@
+using Minmini.Gguf;
+
 namespace Minmini.Tokenizer;
 
 /// <summary>Stable error codes for tokenizer problems (MN2xxx). Codes never change meaning once released.</summary>
@@ -17,21 +19,14 @@ public static class TokenizerErrorCodes
 }
 
 /// <summary>
-/// A model's tokenizer could not be built. <see cref="Code"/> is stable across releases; the message names what is
+/// A model's tokenizer could not be built. <see cref="MinminiException.Code"/> is stable across releases; the message names what is
 /// wrong and what to do. It never contains prompt text.
 /// </summary>
-public sealed class TokenizerException : Exception
+public sealed class TokenizerException : MinminiException
 {
     /// <summary>Creates the exception with a stable code from <see cref="TokenizerErrorCodes"/>.</summary>
     public TokenizerException(string code, string message)
-        : base(message)
+        : base(code, message)
     {
-        Code = code;
     }
-
-    /// <summary>The stable error code, for example <c>MN2001</c>.</summary>
-    public string Code { get; }
-
-    /// <inheritdoc />
-    public override string ToString() => $"error {Code}: {base.ToString()}";
 }

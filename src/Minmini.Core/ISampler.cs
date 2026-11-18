@@ -1,7 +1,7 @@
 namespace Minmini.Core;
 
 /// <summary>Picks the next token from the model's logits.</summary>
-public interface ISampler
+internal interface ISampler
 {
     /// <summary>Returns the next token ID.</summary>
     /// <param name="logits">One score per vocabulary entry; not modified.</param>

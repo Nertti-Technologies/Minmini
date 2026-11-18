@@ -34,6 +34,7 @@ public sealed partial class ErrorCatalogueTests
         ["MN1008"] = "ModelFileErrorCodes.UnsupportedArchitecture",
         ["MN1009"] = "ModelFileErrorCodes.Io",
         ["MN1010"] = "ModelFileErrorCodes.TensorData",
+        ["MN1011"] = "ModelFileErrorCodes.NotInManifest",
         ["MN2001"] = "TokenizerErrorCodes.UnsupportedModel",
         ["MN2002"] = "TokenizerErrorCodes.PreTokenizer",
         ["MN2003"] = "TokenizerErrorCodes.Vocabulary",
@@ -94,8 +95,25 @@ public sealed partial class ErrorCatalogueTests
     public void Every_exception_carries_its_code_in_text(Exception ex, string code)
     {
         Assert.StartsWith($"error {code}: ", ex.ToString(), StringComparison.Ordinal);
-        Assert.Equal(code, (string?)ex.GetType().GetProperty("Code")!.GetValue(ex));
         Assert.True(ex.GetType().IsSealed);
+
+        // Decision 29: one catch reads the code of any of them.
+        MinminiException minmini = Assert.IsAssignableFrom<MinminiException>(ex);
+        Assert.Equal(code, minmini.Code);
+    }
+
+    [Fact]
+    public void Every_public_exception_derives_from_the_common_base()
+    {
+        Type[] exceptions =
+        [
+            .. from assembly in new[] { typeof(IModelFile).Assembly, typeof(ITokenizer).Assembly, typeof(TernaryModel).Assembly }
+               from type in assembly.GetExportedTypes()
+               where typeof(Exception).IsAssignableFrom(type)
+               select type,
+        ];
+        Assert.Equal(4, exceptions.Length);
+        Assert.All(exceptions, t => Assert.True(typeof(MinminiException).IsAssignableFrom(t), t.Name));
     }
 
     [GeneratedRegex("^MN[1-9][0-9]{3}$")]

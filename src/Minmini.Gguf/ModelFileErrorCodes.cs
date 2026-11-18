@@ -34,4 +34,10 @@ public static class ModelFileErrorCodes
 
     /// <summary>Tensor data holds a value its format does not allow, such as an invalid ternary code or scale.</summary>
     public const string TensorData = "MN1010";
+
+    /// <summary>
+    /// The file is a valid model file but not one Minmini supports: its size or SHA-256 matches no entry in the shipped
+    /// model manifest (ADR-004).
+    /// </summary>
+    public const string NotInManifest = "MN1011";
 }

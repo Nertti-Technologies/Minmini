@@ -28,4 +28,8 @@ public sealed record ModelInfo(string Name, string Kernel, int ContextTokens, in
 /// <param name="Id">Token ID.</param>
 /// <param name="Text">The characters this token completes; empty while a character spans several tokens. When a
 /// reply ends inside a character, one last item repeats the previous ID with U+FFFD as its text.</param>
-public readonly record struct GeneratedToken(int Id, string Text);
+public readonly record struct GeneratedToken(int Id, string Text)
+{
+    /// <summary>Gives the ID and the text's length only, so logging a token never logs what was generated.</summary>
+    public override string ToString() => $"GeneratedToken {{ Id = {Id}, Text = ({Text?.Length ?? 0} characters) }}";
+}

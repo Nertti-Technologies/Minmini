@@ -20,16 +20,7 @@ public static class ModelFile
         FileStream? stream = null;
         try
         {
-            // Opening a named pipe blocks until something writes to it, and devices never end. Both report length 0,
-            // so checking the length first refuses them without opening (P1-R3c). The stream's own length is checked
-            // again after opening, so a file swapped in between is still validated.
-            var info = new FileInfo(path);
-            if (info.Exists && info.Length < GgufHeaderReader.MinimumHeaderBytes)
-            {
-                throw GgufHeaderReader.TooShort(info.Length);
-            }
-
-            stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read, bufferSize: 1 << 16, FileOptions.SequentialScan);
+            stream = OpenRegularFile(path);
             (BitNetHyperparameters hyperparameters, TokenizerMetadata tokenizer, IReadOnlyList<TensorInfo> tensors) = Validate(stream);
             var model = new ReadOnlyModelFile(stream, hyperparameters, tokenizer, tensors);
             stream = null;
@@ -45,6 +36,24 @@ public static class ModelFile
         }
     }
 
+    /// <summary>
+    /// Opens a model file for reading. Opening a named pipe blocks until something writes to it, and devices never
+    /// end; both report length 0, so the final target of any symbolic link is checked first and anything shorter than
+    /// a GGUF header is refused as MN1001 without opening it (P1-R3c, P2 security M2). The stream's own length is
+    /// checked again after opening, so a file swapped in between is still validated. Callers map I/O errors.
+    /// </summary>
+    internal static FileStream OpenRegularFile(string path)
+    {
+        var info = new FileInfo(path);
+        FileSystemInfo target = info.LinkTarget is null ? info : info.ResolveLinkTarget(returnFinalTarget: true) ?? info;
+        if (target is FileInfo { Exists: true } file && file.Length < GgufHeaderReader.MinimumHeaderBytes)
+        {
+            throw GgufHeaderReader.TooShort(file.Length);
+        }
+
+        return new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read, bufferSize: 1 << 16, FileOptions.SequentialScan);
+    }
+
     /// <summary>Runs every check on a seekable stream.</summary>
     internal static (BitNetHyperparameters Hyperparameters, TokenizerMetadata Tokenizer, IReadOnlyList<TensorInfo> Tensors) Validate(Stream stream)
     {
@@ -56,7 +65,7 @@ public static class ModelFile
         return (hyperparameters, tokenizer, tensors);
     }
 
-    private static ModelFileException ReadFailed(Exception ex) => new(
+    internal static ModelFileException ReadFailed(Exception ex) => new(
         ModelFileErrorCodes.Io,
         $"the model file could not be read: {ex.Message} Check that the file exists and is readable.",
         ex);
@@ -98,9 +107,7 @@ public static class ModelFile
                     int read = RandomAccess.Read(stream.SafeFileHandle, remaining, offset);
                     if (read == 0)
                     {
-                        throw new ModelFileException(
-                            ModelFileErrorCodes.Io,
-                            $"tensor '{tensor.Name}' could not be read in full: the file became shorter after it was opened. Do not change a model file while it is in use.");
+                        throw Shortened(tensor);
                     }
 
                     remaining = remaining[read..];
@@ -116,49 +123,54 @@ public static class ModelFile
         }
 
         public void Dispose() => stream.Dispose();
+    }
 
-        // Float tensors scale every activation they touch, so one NaN or infinity turns every logit into NaN.
-        private static void CheckFinite(TensorInfo tensor, ReadOnlySpan<byte> bytes)
+    /// <summary>MN1009 for a tensor the file ended before.</summary>
+    internal static ModelFileException Shortened(TensorInfo tensor) => new(
+        ModelFileErrorCodes.Io,
+        $"tensor '{tensor.Name}' could not be read in full: the file became shorter after it was opened. Do not change a model file while it is in use.");
+
+    // Float tensors scale every activation they touch, so one NaN or infinity turns every logit into NaN.
+    internal static void CheckFinite(TensorInfo tensor, ReadOnlySpan<byte> bytes)
+    {
+        bool finite = tensor.Type switch
         {
-            bool finite = tensor.Type switch
-            {
-                TensorType.F32 => AllFinite(MemoryMarshal.Cast<byte, float>(bytes)),
-                TensorType.F16 => AllFinite(MemoryMarshal.Cast<byte, Half>(bytes)),
-                _ => true,
-            };
+            TensorType.F32 => AllFinite(MemoryMarshal.Cast<byte, float>(bytes)),
+            TensorType.F16 => AllFinite(MemoryMarshal.Cast<byte, Half>(bytes)),
+            _ => true,
+        };
 
-            if (!finite)
+        if (!finite)
+        {
+            throw new ModelFileException(
+                ModelFileErrorCodes.TensorData,
+                $"tensor '{tensor.Name}' holds a value that is not a finite number. The file is corrupt; download it again.");
+        }
+    }
+
+    private static bool AllFinite(ReadOnlySpan<float> values)
+    {
+        foreach (float value in values)
+        {
+            if (!float.IsFinite(value))
             {
-                throw new ModelFileException(
-                    ModelFileErrorCodes.TensorData,
-                    $"tensor '{tensor.Name}' holds a value that is not a finite number. The file is corrupt; download it again.");
+                return false;
             }
         }
 
-        private static bool AllFinite(ReadOnlySpan<float> values)
-        {
-            foreach (float value in values)
-            {
-                if (!float.IsFinite(value))
-                {
-                    return false;
-                }
-            }
+        return true;
+    }
 
-            return true;
+    private static bool AllFinite(ReadOnlySpan<Half> values)
+    {
+        foreach (Half value in values)
+        {
+            if (!Half.IsFinite(value))
+            {
+                return false;
+            }
         }
 
-        private static bool AllFinite(ReadOnlySpan<Half> values)
-        {
-            foreach (Half value in values)
-            {
-                if (!Half.IsFinite(value))
-                {
-                    return false;
-                }
-            }
-
-            return true;
-        }
+        return true;
     }
 }

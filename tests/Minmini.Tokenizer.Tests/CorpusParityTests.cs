@@ -78,8 +78,8 @@ public sealed class CorpusParityTests
         foreach (string line in File.ReadLines(data))
         {
             using JsonDocument entry = JsonDocument.Parse(line);
-            ChatMessage[] messages = [.. entry.RootElement.GetProperty("messages").EnumerateArray().Select(m => new ChatMessage(
-                Enum.Parse<ChatRole>(m[0].GetString() ?? string.Empty, ignoreCase: true), m[1].GetString() ?? string.Empty))];
+            ChatTurn[] messages = [.. entry.RootElement.GetProperty("messages").EnumerateArray().Select(m => new ChatTurn(
+                Enum.Parse<ChatTurnRole>(m[0].GetString() ?? string.Empty, ignoreCase: true), m[1].GetString() ?? string.Empty))];
             int[] expected = [.. entry.RootElement.GetProperty("ids").EnumerateArray().Select(e => e.GetInt32())];
             int[] actual = [.. template.Encode(messages)];
             lines++;

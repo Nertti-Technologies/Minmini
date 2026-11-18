@@ -1,7 +1,7 @@
 namespace Minmini.Tokenizer;
 
 /// <summary>Who wrote a chat message.</summary>
-public enum ChatRole
+public enum ChatTurnRole
 {
     /// <summary>Instructions that frame the conversation.</summary>
     System,
@@ -16,7 +16,11 @@ public enum ChatRole
 /// <summary>One message of a conversation.</summary>
 /// <param name="Role">Who wrote it.</param>
 /// <param name="Content">Its text, which is always encoded as plain text.</param>
-public sealed record ChatMessage(ChatRole Role, string Content);
+public sealed record ChatTurn(ChatTurnRole Role, string Content)
+{
+    /// <summary>Names the role and the length only, so logging a turn never logs what was said.</summary>
+    public override string ToString() => $"ChatTurn {{ Role = {Role}, Content = ({Content?.Length ?? 0} characters) }}";
+}
 
 /// <summary>Chat formats Minmini can build prompts in. A model's manifest entry names its format (decision 24).</summary>
 public enum ChatFormat
@@ -53,8 +57,14 @@ public sealed class ChatTemplate
         StopTokens = [endOfTurn, endOfText];
     }
 
-    /// <summary>Tokens that end the model's reply.</summary>
+    /// <summary>The format's own stop tokens. <see cref="EndsReply"/> decides when a reply ends.</summary>
     public IReadOnlyList<int> StopTokens { get; }
+
+    /// <summary>
+    /// Whether generating this token ends the reply: any control token does, including the stop tokens, so control
+    /// markup is never returned as reply text (decision 28).
+    /// </summary>
+    public bool EndsReply(int token) => _tokenizer.IsControl(token);
 
     /// <summary>
     /// Builds the template for a tokenizer. <paramref name="manifestFormat"/> is the format named by the model's
@@ -78,34 +88,55 @@ public sealed class ChatTemplate
     /// header, ready for the model to write the reply.
     /// </summary>
     /// <exception cref="ArgumentException">A message has an unknown role or text with an unpaired surrogate.</exception>
-    public IReadOnlyList<int> Encode(IReadOnlyList<ChatMessage> messages, bool addGenerationPrompt = true)
+    public IReadOnlyList<int> Encode(IReadOnlyList<ChatTurn> messages, bool addGenerationPrompt = true)
+    {
+        _ = TryEncode(messages, int.MaxValue, addGenerationPrompt, CancellationToken.None, out IReadOnlyList<int> tokens);
+        return tokens;
+    }
+
+    /// <summary>
+    /// Encodes a conversation with the generation prompt, unless it would take more than <paramref name="maxTokens"/>
+    /// tokens: then returns false as soon as that is certain, so an over-long conversation costs little. Checks
+    /// <paramref name="cancellationToken"/> between pieces of text.
+    /// </summary>
+    /// <exception cref="ArgumentException">A message has an unknown role or text with an unpaired surrogate.</exception>
+    public bool TryEncode(IReadOnlyList<ChatTurn> messages, int maxTokens, CancellationToken cancellationToken, out IReadOnlyList<int> tokens) =>
+        TryEncode(messages, maxTokens, addGenerationPrompt: true, cancellationToken, out tokens);
+
+    private bool TryEncode(IReadOnlyList<ChatTurn> messages, int maxTokens, bool addGenerationPrompt, CancellationToken cancellationToken, out IReadOnlyList<int> tokens)
     {
         ArgumentNullException.ThrowIfNull(messages);
-        var tokens = new List<int> { _beginOfText };
-        foreach (ChatMessage message in messages)
+        ArgumentOutOfRangeException.ThrowIfNegative(maxTokens);
+        var list = new List<int> { _beginOfText };
+        tokens = list;
+        foreach (ChatTurn message in messages)
         {
             ArgumentNullException.ThrowIfNull(message, nameof(messages));
             ArgumentNullException.ThrowIfNull(message.Content, nameof(messages));
 
             // The role header and the content are encoded together, as the official template renders them into one
             // string: splitting them would change how the text at the join is tokenized.
-            tokens.AddRange(_tokenizer.Encode(RoleName(message.Role) + ": " + Trim(message.Content)));
-            tokens.Add(_endOfTurn);
+            if (!_tokenizer.TryEncode(RoleName(message.Role) + ": " + Trim(message.Content), list, maxTokens, cancellationToken))
+            {
+                return false;
+            }
+
+            list.Add(_endOfTurn);
         }
 
-        if (addGenerationPrompt)
+        if (addGenerationPrompt && !_tokenizer.TryEncode("Assistant: ", list, maxTokens, cancellationToken))
         {
-            tokens.AddRange(_tokenizer.Encode("Assistant: "));
+            return false;
         }
 
-        return tokens;
+        return list.Count <= maxTokens;
     }
 
-    private static string RoleName(ChatRole role) => role switch
+    private static string RoleName(ChatTurnRole role) => role switch
     {
-        ChatRole.System => "System",
-        ChatRole.User => "User",
-        ChatRole.Assistant => "Assistant",
+        ChatTurnRole.System => "System",
+        ChatTurnRole.User => "User",
+        ChatTurnRole.Assistant => "Assistant",
         _ => throw new ArgumentException($"Unknown chat role {(int)role}.", nameof(role)),
     };
 

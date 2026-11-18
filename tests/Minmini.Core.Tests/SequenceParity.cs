@@ -68,6 +68,11 @@ internal static class SequenceParity
         foreach (string id in fixtures.PromptIds)
         {
             GoldenPrompt prompt = fixtures.Load(id);
+            if (prompt.StopType is null)
+            {
+                // Without it the end-token check would be skipped silently.
+                throw new InvalidDataException($"{id}/greedy.json does not say why the reference stopped (stop_type).");
+            }
 
             // One more than the reference produced when it stopped at an end token, so that stop is checked too.
             int needed = Math.Max(prompt.GreedyTokens.Length + (prompt.StopType == "eos" ? 1 : 0), prompt.FullPrecisionGreedy?.Length ?? 0);
@@ -103,15 +108,20 @@ internal static class SequenceParity
     ];
 
     /// <summary>
-    /// Comparison 3 failures: logits outside tolerance. Token sequences are reported, not required to match: the
-    /// full-precision run is an independent implementation whose float rounding can turn a near-tie (runbook P0-T07).
+    /// Comparison 3 failures: logits outside tolerance, or missing for a prompt when the capture has them for others.
+    /// Token sequences are reported, not required to match: the full-precision run is an independent implementation
+    /// whose float rounding can turn a near-tie (runbook P0-T07).
     /// </summary>
-    public static IReadOnlyList<string> FullPrecisionFailures(IEnumerable<PromptParity> results) =>
-    [
-        .. from r in results
-           where r.FullPrecisionLogits is { } l && l.Cosine < ParityTolerances.FullPrecisionCosine
-           select r.Id,
-    ];
+    public static IReadOnlyList<string> FullPrecisionFailures(IReadOnlyList<PromptParity> results)
+    {
+        bool captured = results.Any(r => r.FullPrecisionLogits is not null);
+        return
+        [
+            .. from r in results
+               where r.FullPrecisionLogits is { } l ? l.Cosine < ParityTolerances.FullPrecisionCosine : captured
+               select r.Id,
+        ];
+    }
 
     public static string Report(IEnumerable<PromptParity> results)
     {

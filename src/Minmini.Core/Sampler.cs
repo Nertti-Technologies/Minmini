@@ -7,7 +7,7 @@ namespace Minmini.Core;
 /// at the temperature, top-p, and a draw from what is left. Ties always go to the lower token ID, so a seed gives the
 /// same tokens everywhere. Not thread-safe: one sampler per sequence.
 /// </summary>
-public sealed class Sampler : ISampler
+internal sealed class Sampler : ISampler
 {
     private readonly SamplingOptions _options;
     private readonly HashSet<int> _recent = [];
@@ -109,6 +109,13 @@ public sealed class Sampler : ISampler
             {
                 float s = scores[token];
                 scores[token] = s > 0 ? s / _options.RepetitionPenalty : s * _options.RepetitionPenalty;
+                if (!float.IsFinite(scores[token]))
+                {
+                    // A finite logit only overflows here through an extreme penalty; sampling on would be silently wrong.
+                    throw new GenerationException(
+                        GenerationErrorCodes.InvalidOptions,
+                        $"RepetitionPenalty {_options.RepetitionPenalty} pushes a score beyond the float range. Use a penalty near 1, for example 1.1.");
+                }
             }
         }
     }

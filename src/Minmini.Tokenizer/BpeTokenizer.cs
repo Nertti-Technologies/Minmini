@@ -19,6 +19,7 @@ public sealed class BpeTokenizer : ITokenizer
 
     private readonly string[] _tokens;
     private readonly bool[] _special;
+    private readonly bool[] _control;
     private readonly Dictionary<string, int> _ordinary;
     private readonly int[] _byteTokens;
     private readonly Dictionary<long, (int Rank, int Merged)> _merges;
@@ -27,7 +28,11 @@ public sealed class BpeTokenizer : ITokenizer
     {
         _tokens = tokens;
         _special = special;
+        _control = [.. metadata.TokenTypes.Select(t => t == TokenType.Control)];
         _ordinary = ordinary;
+
+        // Byte-level token text has one character per byte, so this is the most bytes one token can cover.
+        LongestTokenBytes = ordinary.Keys.Max(t => t.Length);
         _byteTokens = byteTokens;
         _merges = merges;
         BeginOfSequenceId = metadata.BeginOfSequenceId;
@@ -42,6 +47,12 @@ public sealed class BpeTokenizer : ITokenizer
 
     /// <inheritdoc />
     public int EndOfSequenceId { get; }
+
+    /// <summary>The most bytes of text one ordinary token covers: text of n bytes needs at least n / this tokens.</summary>
+    internal int LongestTokenBytes { get; }
+
+    /// <summary>Whether the token is a control token (never produced from text).</summary>
+    internal bool IsControl(int id) => (uint)id < (uint)_control.Length && _control[id];
 
     /// <summary>Builds the tokenizer of an open model file.</summary>
     /// <param name="model">The model file.</param>
@@ -70,6 +81,7 @@ public sealed class BpeTokenizer : ITokenizer
         }
 
         _ = ResolvePreTokenizer(metadata.PreTokenizer, manifestPreTokenizer);
+        CheckShape(metadata);
 
         string[] tokens = [.. metadata.Tokens];
         bool[] special = new bool[tokens.Length];
@@ -130,6 +142,47 @@ public sealed class BpeTokenizer : ITokenizer
         return new BpeTokenizer(metadata, tokens, special, ordinary, byteTokens, merges);
     }
 
+    // A file's metadata is checked by the reader (MN1007); a hand-built instance is checked here, so nothing below
+    // trusts counts, nulls or IDs it did not see checked (P1-R3a, P2 code m4).
+    private static void CheckShape(TokenizerMetadata metadata)
+    {
+        if (metadata.Tokens is null || metadata.TokenTypes is null || metadata.Merges is null)
+        {
+            throw Vocabulary("the token, type or merge list is missing");
+        }
+
+        if (metadata.Tokens.Count == 0 || metadata.TokenTypes.Count != metadata.Tokens.Count)
+        {
+            throw Vocabulary($"there are {metadata.Tokens.Count} tokens and {metadata.TokenTypes.Count} token types; they must be equal and non-zero");
+        }
+
+        for (int id = 0; id < metadata.Tokens.Count; id++)
+        {
+            if (metadata.Tokens[id] is null || !Enum.IsDefined(metadata.TokenTypes[id]))
+            {
+                throw Vocabulary($"token {id} is missing or has an unknown type");
+            }
+
+            if (metadata.TokenTypes[id] is TokenType.Control or TokenType.UserDefined && metadata.Tokens[id].Length == 0)
+            {
+                throw Vocabulary($"control token {id} has no text");
+            }
+        }
+
+        for (int rank = 0; rank < metadata.Merges.Count; rank++)
+        {
+            if (metadata.Merges[rank] is null)
+            {
+                throw Vocabulary($"merge {rank} is missing");
+            }
+        }
+
+        if ((uint)metadata.BeginOfSequenceId >= (uint)metadata.Tokens.Count || (uint)metadata.EndOfSequenceId >= (uint)metadata.Tokens.Count)
+        {
+            throw Vocabulary($"the begin- or end-of-sequence ID is outside the {metadata.Tokens.Count}-token vocabulary");
+        }
+    }
+
     /// <summary>Returns the ID of the control or user-defined token with exactly this text, or null.</summary>
     internal int? FindControlToken(string text)
     {
@@ -147,15 +200,34 @@ public sealed class BpeTokenizer : ITokenizer
     /// <inheritdoc />
     public IReadOnlyList<int> Encode(string text)
     {
+        var output = new List<int>(text?.Length / 3 ?? 0);
+        _ = TryEncode(text!, output, int.MaxValue, CancellationToken.None);
+        return output;
+    }
+
+    /// <summary>
+    /// Appends the tokens of <paramref name="text"/> to <paramref name="output"/>, unless that would make it longer
+    /// than <paramref name="maxTokens"/>: then returns false as soon as that is certain, before most of the work, and
+    /// leaves <paramref name="output"/> partly filled. Text far too long is refused without being split.
+    /// </summary>
+    internal bool TryEncode(string text, List<int> output, int maxTokens, CancellationToken cancellationToken)
+    {
         ArgumentNullException.ThrowIfNull(text);
+
+        // Every UTF-16 unit is at least one UTF-8 byte, and one token covers at most LongestTokenBytes bytes.
+        if (text.Length > (long)(maxTokens - output.Count) * LongestTokenBytes)
+        {
+            return false;
+        }
+
         var pieces = new List<(int Start, int Length)>();
         Llama3Splitter.Split(text, pieces);
 
-        var output = new List<int>(text.Length / 3);
         var mapped = new StringBuilder();
         byte[] buffer = [];
         foreach ((int start, int length) in pieces)
         {
+            cancellationToken.ThrowIfCancellationRequested();
             int byteCount = Encoding.UTF8.GetMaxByteCount(length);
             if (buffer.Length < byteCount)
             {
@@ -163,6 +235,11 @@ public sealed class BpeTokenizer : ITokenizer
             }
 
             int written = Encoding.UTF8.GetBytes(text.AsSpan(start, length), buffer);
+            if (output.Count + ((long)written + LongestTokenBytes - 1) / LongestTokenBytes > maxTokens)
+            {
+                return false;
+            }
+
             ReadOnlySpan<byte> bytes = buffer.AsSpan(0, written);
             mapped.Clear();
             foreach (byte b in bytes)
@@ -178,9 +255,14 @@ public sealed class BpeTokenizer : ITokenizer
             {
                 MergePiece(bytes, output);
             }
+
+            if (output.Count > maxTokens)
+            {
+                return false;
+            }
         }
 
-        return output;
+        return true;
     }
 
     /// <inheritdoc />
