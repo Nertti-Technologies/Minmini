@@ -14,10 +14,18 @@ public sealed class BoundaryTests
         allowsUnsafe: false);
 
     [Fact]
-    public void Project_file_respects_ADR_002() =>
-        Assert.Empty(s_boundary.CheckProjectFile());
+    public void Restored_dependencies_respect_ADR_002() =>
+        Assert.Empty(s_boundary.CheckRestoredGraph());
 
     [Fact]
     public void Compiled_assembly_respects_ADR_002() =>
         Assert.Empty(s_boundary.CheckCompiledReferences(Assembly.Load("minmini")));
+
+    [Fact]
+    public void Unsafe_code_respects_ADR_002() =>
+        Assert.Empty(s_boundary.CheckUnsafeCode(Assembly.Load("minmini")));
+
+    [Fact]
+    public void Source_files_respect_ADR_002() =>
+        Assert.Empty(s_boundary.CheckSourceFiles());
 }
