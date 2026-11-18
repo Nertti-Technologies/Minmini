@@ -1,4 +1,4 @@
-namespace Minmini.Core;
+namespace Minmini;
 
 /// <summary>
 /// The SplitMix64 generator (Steele, Lea and Flood, 2014): a 64-bit state advanced by a fixed odd constant and mixed.

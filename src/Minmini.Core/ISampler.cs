@@ -1,4 +1,4 @@
-namespace Minmini.Core;
+namespace Minmini;
 
 /// <summary>Picks the next token from the model's logits.</summary>
 internal interface ISampler

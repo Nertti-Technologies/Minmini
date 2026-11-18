@@ -1,6 +1,6 @@
 using System.Security.Cryptography;
 
-namespace Minmini.Core;
+namespace Minmini;
 
 /// <summary>
 /// Picks the next token: repetition penalty over the recent window, then greedy at temperature 0, else top-k, softmax

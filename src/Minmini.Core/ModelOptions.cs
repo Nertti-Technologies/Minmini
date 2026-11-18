@@ -1,4 +1,4 @@
-namespace Minmini.Core;
+namespace Minmini;
 
 /// <summary>Options for loading a model.</summary>
 public sealed record ModelOptions

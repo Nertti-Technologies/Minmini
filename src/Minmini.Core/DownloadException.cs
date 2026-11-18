@@ -1,6 +1,6 @@
 using Minmini.Gguf;
 
-namespace Minmini.Core;
+namespace Minmini;
 
 /// <summary>Stable error codes for model downloads and the model cache (MN5xxx). Codes never change meaning once released.</summary>
 public static class DownloadErrorCodes

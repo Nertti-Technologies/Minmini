@@ -1,7 +1,7 @@
 using System.Net;
 using System.Security.Cryptography;
 
-namespace Minmini.Core;
+namespace Minmini;
 
 /// <summary>
 /// Downloads one manifest entry over HTTPS (ADR-004, decision 33). The URL comes only from the manifest; redirects are

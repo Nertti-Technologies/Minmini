@@ -1,7 +1,7 @@
 using System.Runtime.InteropServices;
 using Minmini.Gguf;
 
-namespace Minmini.Core;
+namespace Minmini;
 
 /// <summary>The weights of one transformer block.</summary>
 internal sealed record BitNetBlock(

@@ -1,6 +1,6 @@
 using Minmini.Tokenizer;
 
-namespace Minmini.Core;
+namespace Minmini;
 
 /// <summary>One supported model file, identified by the SHA-256 of its bytes.</summary>
 /// <param name="Name">Display name.</param>

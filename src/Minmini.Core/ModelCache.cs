@@ -1,4 +1,4 @@
-namespace Minmini.Core;
+namespace Minmini;
 
 /// <summary>
 /// The per-user folder that holds downloaded models, one file per manifest entry named by its SHA-256. Every path is

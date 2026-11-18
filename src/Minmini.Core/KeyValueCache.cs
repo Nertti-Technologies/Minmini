@@ -1,4 +1,4 @@
-namespace Minmini.Core;
+namespace Minmini;
 
 /// <summary>
 /// Attention keys and values of earlier positions, per transformer block, in half precision as the reference keeps

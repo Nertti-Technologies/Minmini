@@ -1,4 +1,4 @@
-namespace Minmini.Core;
+namespace Minmini;
 
 /// <summary>
 /// Where a model comes from: a local file, which never touches the network, or a repository on the model hub, which

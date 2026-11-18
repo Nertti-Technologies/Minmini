@@ -1,7 +1,7 @@
 using Minmini.Gguf;
 using Minmini.Kernels;
 
-namespace Minmini.Core;
+namespace Minmini;
 
 /// <summary>
 /// The scalar forward pass of one sequence, one token at a time, over a <see cref="KeyValueCache"/> of earlier

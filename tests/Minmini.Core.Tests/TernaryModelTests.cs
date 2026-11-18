@@ -391,6 +391,25 @@ public sealed class TernaryModelTests : IDisposable
     }
 
     [Fact]
+    public async Task Disposing_releases_the_weights_even_while_the_model_is_kept()
+    {
+        TernaryModel model = await Load(cancellationToken: TestContext.Current.CancellationToken);
+        WeakReference weights = WeightsOf(model);
+        await model.DisposeAsync();
+        GC.Collect();
+        GC.WaitForPendingFinalizers();
+        GC.Collect();
+        Assert.False(weights.IsAlive);
+        await Assert.ThrowsAsync<ObjectDisposedException>(() => Collect(model.GenerateAsync(s_hello, Greedy(1), TestContext.Current.CancellationToken)));
+        GC.KeepAlive(model);
+    }
+
+    // Separate and not inlined, so no strong reference to the weights is left in the caller's frame.
+    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
+    private static WeakReference WeightsOf(TernaryModel model) =>
+        new(typeof(TernaryModel).GetField("_weights", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance)!.GetValue(model));
+
+    [Fact]
     public async Task Disposing_the_model_lets_a_running_generation_finish()
     {
         TernaryModel model = await Load(cancellationToken: TestContext.Current.CancellationToken);

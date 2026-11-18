@@ -1,6 +1,6 @@
 using Minmini.Gguf;
 
-namespace Minmini.Core;
+namespace Minmini;
 
 /// <summary>Stable error codes for generation problems (MN4xxx). Codes never change meaning once released.</summary>
 public static class GenerationErrorCodes

@@ -1,4 +1,4 @@
-namespace Minmini.Core;
+namespace Minmini;
 
 /// <summary>
 /// How the next token is chosen. The defaults are conventional settings for chat (temperature 0.8, top-k 40, top-p

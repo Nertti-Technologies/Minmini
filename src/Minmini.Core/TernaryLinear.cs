@@ -1,7 +1,7 @@
 using Minmini.Gguf;
 using Minmini.Kernels;
 
-namespace Minmini.Core;
+namespace Minmini;
 
 /// <summary>
 /// One I2_S weight matrix, copied out of the model file and validated once: output = W x, where each input row is

@@ -5,20 +5,19 @@ using Minmini.Gguf;
 using Minmini.Kernels;
 using Minmini.Tokenizer;
 
-namespace Minmini.Core;
+namespace Minmini;
 
 /// <summary>
 /// A loaded BitNet b1.58 model. Weights are read-only after loading, so several generations can run at once; each
 /// runs on its own dedicated thread, never on a caller's thread-pool thread, and checks cancellation every token.
 /// </summary>
-public sealed class TernaryModel : IDisposable
+public sealed class TernaryModel : IDisposable, IAsyncDisposable
 {
-    private readonly BitNetWeights _weights;
+    private BitNetWeights? _weights;
     private readonly ITernaryKernel _kernel;
     private readonly BpeTokenizer _tokenizer;
     private readonly ChatTemplate _chat;
     private readonly int _contextTokens;
-    private volatile bool _disposed;
 
     private TernaryModel(BitNetWeights weights, ITernaryKernel kernel, BpeTokenizer tokenizer, ChatTemplate chat, ModelInfo info)
     {
@@ -161,7 +160,7 @@ public sealed class TernaryModel : IDisposable
         GenerationOptions? options = null,
         [EnumeratorCancellation] CancellationToken cancellationToken = default)
     {
-        ObjectDisposedException.ThrowIf(_disposed, this);
+        BitNetWeights weights = Volatile.Read(ref _weights) ?? throw new ObjectDisposedException(nameof(TernaryModel));
         ArgumentNullException.ThrowIfNull(messages);
         options ??= new GenerationOptions();
         if (options.MaxTokens < 1)
@@ -172,7 +171,7 @@ public sealed class TernaryModel : IDisposable
         ISampler sampler = CreateSampler(options.Sampling);
         Channel<GeneratedToken> channel = Channel.CreateUnbounded<GeneratedToken>(new UnboundedChannelOptions { SingleReader = true, SingleWriter = true });
         using var stop = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-        Task worker = OnDedicatedThread(() => Generate(messages, sampler, options.MaxTokens, channel.Writer, stop.Token), CancellationToken.None);
+        Task worker = OnDedicatedThread(() => Generate(weights, messages, sampler, options.MaxTokens, channel.Writer, stop.Token), CancellationToken.None);
         try
         {
             await foreach (GeneratedToken token in channel.Reader.ReadAllAsync(cancellationToken).ConfigureAwait(false))
@@ -197,12 +196,23 @@ public sealed class TernaryModel : IDisposable
         }
     }
 
-    /// <summary>Releases the model. Generations already running finish with the weights they hold.</summary>
-    public void Dispose() => _disposed = true;
+    /// <summary>
+    /// Releases the model: new generations throw <see cref="ObjectDisposedException"/>, and the model no longer holds
+    /// its weights, so their memory is freed once generations already running have finished with them, even if the
+    /// model object itself is kept.
+    /// </summary>
+    public void Dispose() => Volatile.Write(ref _weights, null);
+
+    /// <summary>Same as <see cref="Dispose"/>, for <c>await using</c>; nothing is awaited.</summary>
+    public ValueTask DisposeAsync()
+    {
+        Dispose();
+        return ValueTask.CompletedTask;
+    }
 
     // Runs on the worker thread: encode, prompt, then one token per step until a control token, the limit, or
     // cancellation.
-    private void Generate(IReadOnlyList<ChatTurn> messages, ISampler sampler, int maxTokens, ChannelWriter<GeneratedToken> writer, CancellationToken cancellationToken)
+    private void Generate(BitNetWeights weights, IReadOnlyList<ChatTurn> messages, ISampler sampler, int maxTokens, ChannelWriter<GeneratedToken> writer, CancellationToken cancellationToken)
     {
         try
         {
@@ -214,7 +224,7 @@ public sealed class TernaryModel : IDisposable
                     $"the conversation does not fit in the context of {_contextTokens} tokens, which must leave room for a reply. Shorten the conversation or load with a larger ContextTokens.");
             }
 
-            var pass = new ForwardPass(_weights, _kernel, _contextTokens);
+            var pass = new ForwardPass(weights, _kernel, _contextTokens);
 
             // The context bounds the history, however large MaxTokens is. The history feeds the repetition penalty and
             // holds text tokens only: penalising the prompt's control tokens would make ending the reply less likely

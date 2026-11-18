@@ -1,4 +1,4 @@
-namespace Minmini.Core;
+namespace Minmini;
 
 /// <summary>
 /// The float operations of the forward pass. Each follows the reference's arithmetic step by step (where it sums in
