@@ -31,7 +31,7 @@ public sealed record SamplingOptions
     public ulong? Seed { get; init; }
 
     /// <summary>Throws MN4001 if an option is outside its range.</summary>
-    public void Validate()
+    internal void Validate()
     {
         Require(float.IsFinite(Temperature) && Temperature >= 0f, nameof(Temperature), "a finite number, 0 or more");
         Require(TopK >= 0, nameof(TopK), "0 or more");

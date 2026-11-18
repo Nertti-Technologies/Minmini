@@ -24,22 +24,17 @@ internal sealed class MinminiChatClient(TernaryModel model) : IChatClient
         GenerationOptions generation = ChatTranslation.Generation(options, model.Info);
         string responseId = Guid.NewGuid().ToString("N");
         DateTimeOffset createdAt = DateTimeOffset.UtcNow;
-        int items = 0;
-        bool lastIsFlush = false;
-        int lastId = -1;
+        int produced = 0;
         await foreach (GeneratedToken token in model.GenerateAsync(turns, generation, cancellationToken).ConfigureAwait(false))
         {
-            // The model's documented end-of-reply item repeats the previous ID with U+FFFD; it is not a new token.
-            lastIsFlush = token.Id == lastId && token.Text == "�";
-            lastId = token.Id;
-            items++;
+            // The flush item carries text but is not a new token (decision 43).
+            produced += token.IsFlush ? 0 : 1;
             if (token.Text.Length > 0)
             {
                 yield return Update(responseId, createdAt, [new TextContent(token.Text)]);
             }
         }
 
-        int produced = lastIsFlush ? items - 1 : items;
         ChatResponseUpdate last = Update(responseId, createdAt, [new UsageContent(new UsageDetails { OutputTokenCount = produced })]);
         last.FinishReason = produced >= generation.MaxTokens ? ChatFinishReason.Length : ChatFinishReason.Stop;
         yield return last;

@@ -9,7 +9,7 @@ namespace Minmini.Tokenizer;
 /// entry becomes that token; otherwise its bytes are merged pair by pair, lowest merge rank first and leftmost first
 /// among equal ranks, as the official tokenizer does. Immutable after construction, so safe to share across threads.
 /// </summary>
-internal sealed class BpeTokenizer : ITokenizer
+internal sealed class BpeTokenizer : ModelTokenizer
 {
     /// <summary>Pre-tokenizer names a file may carry in <c>tokenizer.ggml.pre</c>, and what they mean.</summary>
     private static readonly Dictionary<string, PreTokenizer> s_preTokenizerNames = new(StringComparer.Ordinal)
@@ -40,13 +40,13 @@ internal sealed class BpeTokenizer : ITokenizer
     }
 
     /// <inheritdoc />
-    public int VocabularySize => _tokens.Length;
+    public override int VocabularySize => _tokens.Length;
 
     /// <inheritdoc />
-    public int BeginOfSequenceId { get; }
+    public override int BeginOfSequenceId { get; }
 
     /// <inheritdoc />
-    public int EndOfSequenceId { get; }
+    public override int EndOfSequenceId { get; }
 
     /// <summary>The most bytes of text one ordinary token covers: text of n bytes needs at least n / this tokens.</summary>
     internal int LongestTokenBytes { get; }
@@ -198,7 +198,7 @@ internal sealed class BpeTokenizer : ITokenizer
     }
 
     /// <inheritdoc />
-    public IReadOnlyList<int> Encode(string text)
+    public override IReadOnlyList<int> Encode(string text)
     {
         var output = new List<int>(text?.Length / 3 ?? 0);
         _ = TryEncode(text!, output, int.MaxValue, CancellationToken.None);
@@ -266,7 +266,7 @@ internal sealed class BpeTokenizer : ITokenizer
     }
 
     /// <inheritdoc />
-    public string Decode(ReadOnlySpan<int> tokens)
+    public override string Decode(ReadOnlySpan<int> tokens)
     {
         var bytes = new List<byte>(tokens.Length * 4);
         foreach (int id in tokens)
@@ -278,7 +278,7 @@ internal sealed class BpeTokenizer : ITokenizer
     }
 
     /// <inheritdoc />
-    public TokenStreamDecoder CreateStreamDecoder() => new(this);
+    public override TokenStreamDecoder CreateStreamDecoder() => new(this);
 
     /// <summary>Appends the bytes a token stands for: its text for control tokens, else its byte-level bytes.</summary>
     internal void AppendBytes(int id, List<byte> bytes)

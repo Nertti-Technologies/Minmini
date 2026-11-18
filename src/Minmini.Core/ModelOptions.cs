@@ -41,9 +41,16 @@ public sealed record ModelInfo(string Name, string Kernel, int ContextTokens, in
 /// <summary>One generated token and the text it completes.</summary>
 /// <param name="Id">Token ID.</param>
 /// <param name="Text">The characters this token completes; empty while a character spans several tokens. When a
-/// reply ends inside a character, one last item repeats the previous ID with U+FFFD as its text.</param>
+/// reply ends inside a character, one last item with <see cref="IsFlush"/> set carries U+FFFD for the unfinished
+/// bytes.</param>
 public readonly record struct GeneratedToken(int Id, string Text)
 {
+    /// <summary>
+    /// True only for the final item that flushes a character left unfinished when the reply ended: it repeats the
+    /// previous ID, its text is U+FFFD, and it is not a new token, so token counts leave it out (decision 43).
+    /// </summary>
+    public bool IsFlush { get; init; }
+
     /// <summary>Gives the ID and the text's length only, so logging a token never logs what was generated.</summary>
     public override string ToString() => $"GeneratedToken {{ Id = {Id}, Text = ({Text?.Length ?? 0} characters) }}";
 }

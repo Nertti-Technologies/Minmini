@@ -84,21 +84,51 @@ internal sealed class CommandLine(Func<ModelSource, ModelOptions, CancellationTo
             await Line(error, "minmini: cancelled.", CancellationToken.None).ConfigureAwait(false);
             return Cancelled;
         }
+        catch (IOException ex)
+        {
+            // Usually standard output closed early, as in `minmini run ... | head`; the documented codes still hold.
+            await TryLine(error, $"minmini: could not write the output ({ex.Message}).").ConfigureAwait(false);
+            return Failed;
+        }
+#pragma warning disable CA1031 // Last resort, so the documented exit codes hold and no stack trace is printed (P4-R1 m4).
+        catch (Exception ex)
+#pragma warning restore CA1031
+        {
+            await TryLine(error, $"minmini: unexpected error ({ex.GetType().Name}). Please report it with the command you ran.").ConfigureAwait(false);
+            return Failed;
+        }
+    }
+
+    // Reports on standard error, which may itself be closed; then there is nowhere left to report.
+    private static async Task TryLine(TextWriter writer, string text)
+    {
+        try
+        {
+            await Line(writer, text, CancellationToken.None).ConfigureAwait(false);
+        }
+        catch (IOException)
+        {
+        }
     }
 
     /// <summary>
     /// A model argument: an existing file, else a hub repository written <c>owner/name</c>, else a file path (which
     /// then fails as a missing file, MN1009).
     /// </summary>
-    internal static ModelSource Source(string model) =>
+    internal static ModelSource Source(string model) => IsHub(model) ? ModelSource.FromHub(model) : ModelSource.FromFile(model);
+
+    private static bool IsHub(string model) =>
         !File.Exists(model) && !Path.IsPathRooted(model) && !model.EndsWith(".gguf", StringComparison.OrdinalIgnoreCase)
-            && model.Count(c => c == '/') == 1 && !model.StartsWith('.') && !model.Contains('\\', StringComparison.Ordinal)
-            ? ModelSource.FromHub(model)
-            : ModelSource.FromFile(model);
+            && model.Count(c => c == '/') == 1 && !model.StartsWith('.') && !model.Contains('\\', StringComparison.Ordinal);
 
     private async Task<TernaryModel> LoadAsync(Arguments arguments, CancellationToken cancellationToken)
     {
         string model = arguments.Required("model");
+        if (string.IsNullOrWhiteSpace(model) || model.Contains('\0', StringComparison.Ordinal))
+        {
+            throw new UsageException("--model must name a model file or a hub repository.");
+        }
+
         long reported = -1;
         var options = new ModelOptions
         {
@@ -223,8 +253,14 @@ internal sealed class CommandLine(Func<ModelSource, ModelOptions, CancellationTo
         var command = new List<string>();
         for (int i = 0; i < args.Count; i++)
         {
-            bool isPrompt = i > 0 && (args[i - 1] is "--prompt" or "-p");
-            command.Add(isPrompt ? $"<prompt, {args[i].Length} characters>" : args[i]);
+            // The report is meant to be shared, so it names neither the prompt nor local paths, which can hold a user
+            // name (P4-R2 L4). A hub repository is shown as it is.
+            string previous = i > 0 ? args[i - 1] : "";
+            command.Add(
+                previous is "--prompt" or "-p" ? $"<prompt, {args[i].Length} characters>"
+                : previous is "--cache" ? "<cache folder>"
+                : previous is "--model" or "-m" && !IsHub(args[i]) ? $"<file {Path.GetFileName(args[i])}>"
+                : args[i]);
         }
 
         var report = new System.Text.StringBuilder();
@@ -264,18 +300,14 @@ internal sealed class CommandLine(Func<ModelSource, ModelOptions, CancellationTo
         long start = Stopwatch.GetTimestamp();
         long first = 0;
         long last = 0;
-        int items = 0;
-        int lastId = -1;
-        bool lastIsFlush = false;
+        int tokens = 0;
         await foreach (GeneratedToken token in model.GenerateAsync(turns, options, cancellationToken).ConfigureAwait(false))
         {
             last = Stopwatch.GetTimestamp();
             first = first == 0 ? last : first;
 
-            // The model's documented end-of-reply item repeats the previous ID with U+FFFD; it is not a new token.
-            lastIsFlush = token.Id == lastId && token.Text == "�";
-            lastId = token.Id;
-            items++;
+            // The flush item carries text but is not a new token (decision 43).
+            tokens += token.IsFlush ? 0 : 1;
             if (write)
             {
                 await Text(output, token.Text, cancellationToken).ConfigureAwait(false);
@@ -284,7 +316,6 @@ internal sealed class CommandLine(Func<ModelSource, ModelOptions, CancellationTo
         }
 
         long end = Stopwatch.GetTimestamp();
-        int tokens = lastIsFlush ? items - 1 : items;
         TimeSpan firstToken = first == 0 ? TimeSpan.Zero : Stopwatch.GetElapsedTime(start, first);
         TimeSpan generating = first == 0 ? TimeSpan.Zero : Stopwatch.GetElapsedTime(first, last);
 

@@ -6,6 +6,8 @@ namespace Minmini.Extensions.AI;
 /// <summary>
 /// Turns <c>IChatClient</c> messages and options into a Minmini conversation and generation options. Anything the
 /// model cannot honour is refused with a stable code, never ignored: MN4004 for message content, MN4001 for options.
+/// Message metadata that is not part of the conversation's words (<c>AuthorName</c>, <c>AdditionalProperties</c>,
+/// text annotations) is not read: the model's chat format has no place for it.
 /// </summary>
 internal static class ChatTranslation
 {
@@ -25,7 +27,8 @@ internal static class ChatTranslation
             ChatTurnRole role = message.Role == ChatRole.System ? ChatTurnRole.System
                 : message.Role == ChatRole.User ? ChatTurnRole.User
                 : message.Role == ChatRole.Assistant ? ChatTurnRole.Assistant
-                : throw Unsupported($"message {index} has the role '{message.Role}'; only system, user and assistant are supported");
+                // The role's own text is not quoted: it is the caller's, and could carry newlines into logs (P4-R2 L5).
+                : throw Unsupported($"message {index} has a role other than system, user or assistant");
 
             foreach (AIContent content in message.Contents)
             {
@@ -52,6 +55,8 @@ internal static class ChatTranslation
 
         Refuse(options.MaxOutputTokens is < 1, nameof(options.MaxOutputTokens), $"to {options.MaxOutputTokens}, which is below 1");
         Refuse(options.Tools is { Count: > 0 }, nameof(options.Tools), "tool calling is not supported");
+        Refuse(options.ToolMode is not null && options.ToolMode != ChatToolMode.None && options.ToolMode != ChatToolMode.Auto, nameof(options.ToolMode), "a tool call cannot be required: tool calling is not supported");
+        Refuse(options.AllowMultipleToolCalls is not null, nameof(options.AllowMultipleToolCalls), "tool calling is not supported");
         Refuse(options.ResponseFormat is not null and not ChatResponseFormatText, nameof(options.ResponseFormat), "only plain text replies are supported");
         Refuse(options.StopSequences is { Count: > 0 }, nameof(options.StopSequences), "stop sequences are not supported; the reply ends at the model's end-of-turn token or MaxOutputTokens");
         Refuse(options.FrequencyPenalty is not null, nameof(options.FrequencyPenalty), "not supported");

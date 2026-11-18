@@ -33,7 +33,7 @@ public sealed class TernaryModel : IDisposable, IAsyncDisposable
     public ModelInfo Info { get; }
 
     /// <summary>The model's tokenizer.</summary>
-    public ITokenizer Tokenizer => _tokenizer;
+    public ModelTokenizer Tokenizer => _tokenizer;
 
     // Tests replace this to see what a sampler is given; the product always uses the real one.
     internal Func<SamplingOptions, ISampler> CreateSampler { get; set; } = options => new Sampler(options);
@@ -75,7 +75,7 @@ public sealed class TernaryModel : IDisposable, IAsyncDisposable
 
         ModelManifestEntry entry = manifest.FindRepository(source.Repository!) ?? throw new DownloadException(
             DownloadErrorCodes.UnknownModel,
-            $"the repository '{source.Repository}' holds no model Minmini supports. Use microsoft/bitnet-b1.58-2B-4T-gguf, or load a file.");
+            $"the repository '{Printable(source.Repository!)}' holds no model Minmini supports. Use microsoft/bitnet-b1.58-2B-4T-gguf, or load a file.");
         string path = ModelCache.PathFor(options.CacheDirectory, entry);
         if (!File.Exists(path))
         {
@@ -220,7 +220,20 @@ public sealed class TernaryModel : IDisposable, IAsyncDisposable
         try
         {
             // At least one position must be left for the reply.
-            if (!_chat.TryEncode(messages, _contextTokens - 1, cancellationToken, out IReadOnlyList<int> prompt))
+            IReadOnlyList<int> prompt;
+            bool fits;
+            try
+            {
+                fits = _chat.TryEncode(messages, _contextTokens - 1, cancellationToken, out prompt);
+            }
+            catch (ArgumentException ex) when (ex is not ArgumentNullException and not ArgumentOutOfRangeException)
+            {
+                // Text that is not well-formed UTF-16 (an unpaired surrogate) or a role outside the enum: the caller's
+                // content, so it gets a code (P4-R1 m2).
+                throw new GenerationException(GenerationErrorCodes.UnsupportedContent, "a message is not valid text (it holds an unpaired UTF-16 surrogate) or has an unknown role. Send well-formed text with the system, user or assistant role.");
+            }
+
+            if (!fits)
             {
                 throw new GenerationException(
                     GenerationErrorCodes.ContextFull,
@@ -301,8 +314,23 @@ public sealed class TernaryModel : IDisposable, IAsyncDisposable
         string rest = decoder.Flush();
         if (rest.Length > 0)
         {
-            writer.TryWrite(new GeneratedToken(last, rest));
+            writer.TryWrite(new GeneratedToken(last, rest) { IsFlush = true });
         }
+    }
+
+    // Caller text quoted in a message, with control characters such as newlines replaced, so it cannot forge log
+    // lines (P4-R2 L5), and cut to a length a repository name never exceeds.
+    private static string Printable(string text)
+    {
+        const int Longest = 96;
+        string shown = string.Create(Math.Min(text.Length, Longest), text, static (span, source) =>
+        {
+            for (int i = 0; i < span.Length; i++)
+            {
+                span[i] = char.IsControl(source[i]) ? '?' : source[i];
+            }
+        });
+        return text.Length > Longest ? shown + "…" : shown;
     }
 
     private static GenerationException InvalidContextTokens(int value, string range) =>

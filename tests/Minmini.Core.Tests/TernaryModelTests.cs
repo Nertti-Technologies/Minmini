@@ -181,6 +181,35 @@ public sealed class TernaryModelTests : IDisposable
         Assert.Equal([.. text, .. tokens.Take(histories.Count - 1).Select(t => t.Id)], histories[^1]);
     }
 
+    // Returns the given token IDs in order, whatever the logits.
+    private sealed class ScriptedSampler(params int[] script) : ISampler
+    {
+        private int _next;
+
+        public int Sample(ReadOnlySpan<float> logits, ReadOnlySpan<int> history) => script[_next++];
+    }
+
+    // Decision 43: a reply cut off inside a character ends with one flush item, marked, that is not a token.
+    [Fact]
+    public async Task A_reply_ending_inside_a_character_ends_with_a_marked_flush_item()
+    {
+        using TernaryModel model = await Load(cancellationToken: TestContext.Current.CancellationToken);
+        model.CreateSampler = _ => new ScriptedSampler(0xE4);
+        List<GeneratedToken> tokens = await Collect(model.GenerateAsync(s_hello, Greedy(1), TestContext.Current.CancellationToken));
+        Assert.Equal([new GeneratedToken(0xE4, ""), new GeneratedToken(0xE4, "\ufffd") { IsFlush = true }], tokens);
+    }
+
+    // A genuine token repeated, each decoding to U+FFFD on its own, is not mistaken for the flush item.
+    [Fact]
+    public async Task A_repeated_invalid_byte_token_is_not_a_flush_item()
+    {
+        using TernaryModel model = await Load(cancellationToken: TestContext.Current.CancellationToken);
+        model.CreateSampler = _ => new ScriptedSampler(0xFF, 0xFF);
+        List<GeneratedToken> tokens = await Collect(model.GenerateAsync(s_hello, Greedy(2), TestContext.Current.CancellationToken));
+        Assert.Equal(2, tokens.Count);
+        Assert.All(tokens, t => Assert.False(t.IsFlush));
+    }
+
     private sealed class RecordingSampler(ISampler inner, List<int[]> histories) : ISampler
     {
         public int Sample(ReadOnlySpan<float> logits, ReadOnlySpan<int> history)
@@ -197,8 +226,7 @@ public sealed class TernaryModelTests : IDisposable
         var options = new GenerationOptions { Sampling = new SamplingOptions { Seed = 1, TopK = 0, TopP = 1f, Temperature = 1f }, MaxTokens = 3 };
         List<GeneratedToken> tokens = await Collect(model.GenerateAsync(s_hello, options, TestContext.Current.CancellationToken));
 
-        // A last item may only carry an unfinished character (U+FFFD) for the previous token.
-        int generated = tokens.Count > 0 && tokens[^1].Text == "\ufffd" && tokens.Count >= 2 && tokens[^1].Id == tokens[^2].Id ? tokens.Count - 1 : tokens.Count;
+        int generated = tokens.Count(t => !t.IsFlush);
         Assert.InRange(generated, 1, 3);
         Assert.DoesNotContain(tokens, t => t.Id >= 256);
     }
@@ -341,8 +369,7 @@ public sealed class TernaryModelTests : IDisposable
 
         Assert.Equal(GenerationErrorCodes.ContextFull, ex.Code);
 
-        // A last item repeating the previous ID only carries an unfinished character (U+FFFD).
-        int generated = tokens.Count >= 2 && tokens[^1].Id == tokens[^2].Id && tokens[^1].Text == "\ufffd" ? tokens.Count - 1 : tokens.Count;
+        int generated = tokens.Count(t => !t.IsFlush);
         Assert.Equal(4, generated);
     }
 

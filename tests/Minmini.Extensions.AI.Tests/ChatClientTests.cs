@@ -142,6 +142,13 @@ public sealed class ChatClientTests : IAsyncLifetime
         { "ModelId", new ChatOptions { ModelId = "some-other-model" } },
         { "Temperature", new ChatOptions { Temperature = -1f } },
         { "MaxOutputTokens", new ChatOptions { MaxOutputTokens = 0 } },
+
+        // P4-R1 m1, m7: refusals that had no test, and two that were missing.
+        { "Reasoning", new ChatOptions { Reasoning = new() } },
+        { "ContinuationToken", new ChatOptions { AllowBackgroundResponses = true } },
+        { "RawRepresentationFactory", new ChatOptions { RawRepresentationFactory = _ => null } },
+        { "ToolMode", new ChatOptions { ToolMode = ChatToolMode.RequireAny } },
+        { "AllowMultipleToolCalls", new ChatOptions { AllowMultipleToolCalls = false } },
     };
 
     [Theory]
@@ -151,6 +158,39 @@ public sealed class ChatClientTests : IAsyncLifetime
         GenerationException ex = await Assert.ThrowsAsync<GenerationException>(() => _model.AsChatClient().GetResponseAsync(s_hello, options, TestContext.Current.CancellationToken));
         Assert.Equal(GenerationErrorCodes.InvalidOptions, ex.Code);
         Assert.Contains(option, ex.Message, StringComparison.Ordinal);
+    }
+
+    // P4-R1 m2: text that is not well-formed UTF-16 is the caller's content, so it has a code.
+    [Fact]
+    public async Task An_unpaired_surrogate_is_mn4004()
+    {
+        GenerationException ex = await Assert.ThrowsAsync<GenerationException>(() => _model.AsChatClient().GetResponseAsync("a\uD800b", s_greedy, TestContext.Current.CancellationToken));
+        Assert.Equal(GenerationErrorCodes.UnsupportedContent, ex.Code);
+    }
+
+    // P4-R2 L5: a caller's role text never reaches the message, so it cannot forge log lines.
+    [Fact]
+    public async Task A_custom_role_is_not_quoted_in_the_error()
+    {
+        GenerationException ex = await Assert.ThrowsAsync<GenerationException>(() => _model.AsChatClient().GetResponseAsync([new ChatMessage(new ChatRole("x\nINFO forged"), "hi")], s_greedy, TestContext.Current.CancellationToken));
+        Assert.DoesNotContain("forged", ex.Message, StringComparison.Ordinal);
+    }
+
+    // P4-R1 m7: usage figures inside an earlier reply are metadata, accepted rather than refused.
+    [Fact]
+    public async Task Usage_content_in_the_history_is_accepted()
+    {
+        ChatMessage earlier = new(ChatRole.Assistant, [new TextContent("Hello."), new UsageContent(new UsageDetails { OutputTokenCount = 2 })]);
+        Assert.NotNull((await _model.AsChatClient().GetResponseAsync([.. s_hello, earlier, new ChatMessage(ChatRole.User, "Again")], s_greedy, TestContext.Current.CancellationToken)).FinishReason);
+    }
+
+    [Theory]
+    [InlineData("None")]
+    [InlineData("Auto")]
+    public async Task Tool_mode_none_or_auto_without_tools_is_accepted(string mode)
+    {
+        var options = new ChatOptions { MaxOutputTokens = 2, Temperature = 0f, ToolMode = mode == "None" ? ChatToolMode.None : ChatToolMode.Auto };
+        Assert.NotNull((await _model.AsChatClient().GetResponseAsync(s_hello, options, TestContext.Current.CancellationToken)).FinishReason);
     }
 
     [Fact]

@@ -128,6 +128,69 @@ public sealed class CommandLineTests : IDisposable
         Assert.Equal(_path, _loaded?.FilePath);
     }
 
+    // P4-R1 m7: a relative owner/name path is the hub form unless a file exists there, which then wins.
+    [Fact]
+    public void An_existing_relative_owner_name_file_is_a_file()
+    {
+        string folder = $"minmini-{Guid.NewGuid():N}";
+        string relative = $"{folder}/model";
+        Assert.NotNull(CommandLine.Source(relative).Repository);
+        Directory.CreateDirectory(folder);
+        try
+        {
+            File.WriteAllBytes(relative, [1]);
+            Assert.Equal(relative, CommandLine.Source(relative).FilePath);
+        }
+        finally
+        {
+            Directory.Delete(folder, recursive: true);
+        }
+    }
+
+    // P4-R1 m4: every failure ends with a documented exit code, never a crash.
+    [Theory]
+    [InlineData("")]
+    [InlineData("   ")]
+    [InlineData("a\0b")]
+    public async Task An_empty_or_invalid_model_argument_is_a_usage_error(string model)
+    {
+        Assert.Equal(CommandLine.Usage, await Run("verify", "-m", model));
+        Assert.Null(_loaded);
+    }
+
+    [Fact]
+    public async Task A_closed_output_is_a_failure_not_a_crash()
+    {
+        using var closed = new ClosedWriter();
+        int code = await new CommandLine((_, o, c) => TernaryModel.LoadAsync(_path, o, _manifest, c), closed, _error)
+            .RunAsync(["run", "-m", _path, "-p", "Hi", "--max-tokens", "3", "--temperature", "0"], TestContext.Current.CancellationToken);
+        Assert.Equal(CommandLine.Failed, code);
+        Assert.Contains("could not write the output", _error.ToString(), StringComparison.Ordinal);
+    }
+
+    // P4-R2 L4: the bench report is meant to be shared, so it names no local path.
+    [Fact]
+    public async Task The_bench_report_names_no_local_path()
+    {
+        string cache = Path.Combine(Path.GetTempPath(), "secret-user", "cache");
+        int code = await Run("bench", "-m", _path, "-p", "Hi", "--runs", "1", "--warmup", "0", "--max-tokens", "2", "--cache", cache);
+        Assert.True(code == CommandLine.Success, _error.ToString());
+        string report = _output.ToString();
+        Assert.DoesNotContain(Path.GetDirectoryName(_path)!, report, StringComparison.Ordinal);
+        Assert.DoesNotContain("secret-user", report, StringComparison.Ordinal);
+        Assert.Contains($"<file {Path.GetFileName(_path)}>", report, StringComparison.Ordinal);
+        Assert.Contains("<cache folder>", report, StringComparison.Ordinal);
+    }
+
+    private sealed class ClosedWriter : StringWriter
+    {
+        public override Task WriteAsync(ReadOnlyMemory<char> buffer, CancellationToken cancellationToken = default) => throw new IOException("Broken pipe");
+
+        public override Task WriteLineAsync(ReadOnlyMemory<char> buffer, CancellationToken cancellationToken = default) => throw new IOException("Broken pipe");
+
+        public override Task FlushAsync(CancellationToken cancellationToken) => throw new IOException("Broken pipe");
+    }
+
     [Fact]
     public async Task Bench_reports_median_min_max_and_spread()
     {

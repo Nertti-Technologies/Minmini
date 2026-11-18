@@ -1,0 +1,143 @@
+Minmini.ChatTurn : sealed class
+Minmini.ChatTurn::public .ctor(Minmini.ChatTurnRole Role, System.String Content)
+Minmini.ChatTurn::public Minmini.ChatTurnRole Role { get; init; }
+Minmini.ChatTurn::public System.Boolean Equals(Minmini.ChatTurn other)
+Minmini.ChatTurn::public System.String Content { get; init; }
+Minmini.ChatTurn::public System.Void Deconstruct(ref Minmini.ChatTurnRole Role, ref System.String Content)
+Minmini.ChatTurn::public virtual System.Boolean Equals(System.Object obj)
+Minmini.ChatTurn::public virtual System.Int32 GetHashCode()
+Minmini.ChatTurn::public virtual System.String ToString()
+Minmini.ChatTurnRole : enum
+Minmini.ChatTurnRole::public const Minmini.ChatTurnRole Assistant = 2
+Minmini.ChatTurnRole::public const Minmini.ChatTurnRole System = 0
+Minmini.ChatTurnRole::public const Minmini.ChatTurnRole User = 1
+Minmini.ChatTurnRole::public System.Int32 value__
+Minmini.DownloadErrorCodes : static class
+Minmini.DownloadErrorCodes::public const System.String Cache = MN5005
+Minmini.DownloadErrorCodes::public const System.String Checksum = MN5004
+Minmini.DownloadErrorCodes::public const System.String RefusedLocation = MN5002
+Minmini.DownloadErrorCodes::public const System.String Transfer = MN5003
+Minmini.DownloadErrorCodes::public const System.String UnknownModel = MN5001
+Minmini.DownloadException : sealed class Minmini.MinminiException
+Minmini.DownloadException::public .ctor(System.String code, System.String message, System.Exception innerException)
+Minmini.DownloadException::public .ctor(System.String code, System.String message)
+Minmini.GeneratedToken : struct
+Minmini.GeneratedToken::public .ctor(System.Int32 Id, System.String Text)
+Minmini.GeneratedToken::public System.Boolean Equals(Minmini.GeneratedToken other)
+Minmini.GeneratedToken::public System.Boolean IsFlush { get; init; }
+Minmini.GeneratedToken::public System.Int32 Id { get; init; }
+Minmini.GeneratedToken::public System.String Text { get; init; }
+Minmini.GeneratedToken::public System.Void Deconstruct(ref System.Int32 Id, ref System.String Text)
+Minmini.GeneratedToken::public virtual System.Boolean Equals(System.Object obj)
+Minmini.GeneratedToken::public virtual System.Int32 GetHashCode()
+Minmini.GeneratedToken::public virtual System.String ToString()
+Minmini.GenerationErrorCodes : static class
+Minmini.GenerationErrorCodes::public const System.String ContextFull = MN4002
+Minmini.GenerationErrorCodes::public const System.String InvalidOptions = MN4001
+Minmini.GenerationErrorCodes::public const System.String NonFiniteLogits = MN4003
+Minmini.GenerationErrorCodes::public const System.String UnsupportedContent = MN4004
+Minmini.GenerationException : sealed class Minmini.MinminiException
+Minmini.GenerationException::public .ctor(System.String code, System.String message)
+Minmini.GenerationOptions : sealed class
+Minmini.GenerationOptions::public .ctor()
+Minmini.GenerationOptions::public Minmini.SamplingOptions Sampling { get; init; }
+Minmini.GenerationOptions::public System.Boolean Equals(Minmini.GenerationOptions other)
+Minmini.GenerationOptions::public System.Int32 MaxTokens { get; init; }
+Minmini.GenerationOptions::public virtual System.Boolean Equals(System.Object obj)
+Minmini.GenerationOptions::public virtual System.Int32 GetHashCode()
+Minmini.GenerationOptions::public virtual System.String ToString()
+Minmini.MinminiException : abstract class System.Exception
+Minmini.MinminiException::protected .ctor(System.String code, System.String message, System.Exception innerException)
+Minmini.MinminiException::protected .ctor(System.String code, System.String message)
+Minmini.MinminiException::public System.String Code { get; }
+Minmini.MinminiException::public virtual System.String ToString()
+Minmini.MinminiExtensions : static class
+Minmini.MinminiExtensions::public static Microsoft.Extensions.AI.IChatClient AsChatClient(Minmini.TernaryModel model)
+Minmini.MinminiExtensions::public static Microsoft.Extensions.DependencyInjection.IServiceCollection AddMinmini(Microsoft.Extensions.DependencyInjection.IServiceCollection services, Minmini.ModelSource source, Minmini.ModelOptions options = null)
+Minmini.MinminiExtensions::public static Microsoft.Extensions.DependencyInjection.IServiceCollection AddMinmini(Microsoft.Extensions.DependencyInjection.IServiceCollection services, Minmini.TernaryModel model)
+Minmini.ModelDownloadProgress : struct
+Minmini.ModelDownloadProgress::public .ctor(System.Int64 BytesReceived, System.Int64 TotalBytes)
+Minmini.ModelDownloadProgress::public System.Boolean Equals(Minmini.ModelDownloadProgress other)
+Minmini.ModelDownloadProgress::public System.Int64 BytesReceived { get; init; }
+Minmini.ModelDownloadProgress::public System.Int64 TotalBytes { get; init; }
+Minmini.ModelDownloadProgress::public System.Void Deconstruct(ref System.Int64 BytesReceived, ref System.Int64 TotalBytes)
+Minmini.ModelDownloadProgress::public virtual System.Boolean Equals(System.Object obj)
+Minmini.ModelDownloadProgress::public virtual System.Int32 GetHashCode()
+Minmini.ModelDownloadProgress::public virtual System.String ToString()
+Minmini.ModelFileErrorCodes : static class
+Minmini.ModelFileErrorCodes::public const System.String Io = MN1009
+Minmini.ModelFileErrorCodes::public const System.String LimitExceeded = MN1003
+Minmini.ModelFileErrorCodes::public const System.String Metadata = MN1007
+Minmini.ModelFileErrorCodes::public const System.String NotGguf = MN1001
+Minmini.ModelFileErrorCodes::public const System.String NotInManifest = MN1011
+Minmini.ModelFileErrorCodes::public const System.String TensorData = MN1010
+Minmini.ModelFileErrorCodes::public const System.String TensorLayout = MN1006
+Minmini.ModelFileErrorCodes::public const System.String TensorShape = MN1005
+Minmini.ModelFileErrorCodes::public const System.String UnexpectedTensorType = MN1004
+Minmini.ModelFileErrorCodes::public const System.String UnsupportedArchitecture = MN1008
+Minmini.ModelFileErrorCodes::public const System.String UnsupportedVersion = MN1002
+Minmini.ModelFileException : sealed class Minmini.MinminiException
+Minmini.ModelFileException::public .ctor(System.String code, System.String message, System.Exception innerException)
+Minmini.ModelFileException::public .ctor(System.String code, System.String message)
+Minmini.ModelInfo : sealed class
+Minmini.ModelInfo::public .ctor(System.String Name, System.String Kernel, System.Int32 ContextTokens, System.Int32 VocabularySize)
+Minmini.ModelInfo::public System.Boolean Equals(Minmini.ModelInfo other)
+Minmini.ModelInfo::public System.Int32 ContextTokens { get; init; }
+Minmini.ModelInfo::public System.Int32 VocabularySize { get; init; }
+Minmini.ModelInfo::public System.String Kernel { get; init; }
+Minmini.ModelInfo::public System.String Name { get; init; }
+Minmini.ModelInfo::public System.Void Deconstruct(ref System.String Name, ref System.String Kernel, ref System.Int32 ContextTokens, ref System.Int32 VocabularySize)
+Minmini.ModelInfo::public virtual System.Boolean Equals(System.Object obj)
+Minmini.ModelInfo::public virtual System.Int32 GetHashCode()
+Minmini.ModelInfo::public virtual System.String ToString()
+Minmini.ModelOptions : sealed class
+Minmini.ModelOptions::public .ctor()
+Minmini.ModelOptions::public System.Boolean Equals(Minmini.ModelOptions other)
+Minmini.ModelOptions::public System.IProgress<Minmini.ModelDownloadProgress> DownloadProgress { get; init; }
+Minmini.ModelOptions::public System.Nullable<System.Int32> ContextTokens { get; init; }
+Minmini.ModelOptions::public System.String CacheDirectory { get; init; }
+Minmini.ModelOptions::public virtual System.Boolean Equals(System.Object obj)
+Minmini.ModelOptions::public virtual System.Int32 GetHashCode()
+Minmini.ModelOptions::public virtual System.String ToString()
+Minmini.ModelSource : sealed class
+Minmini.ModelSource::public static Minmini.ModelSource FromFile(System.String path)
+Minmini.ModelSource::public static Minmini.ModelSource FromHub(System.String repository)
+Minmini.ModelSource::public virtual System.String ToString()
+Minmini.SamplingOptions : sealed class
+Minmini.SamplingOptions::public .ctor()
+Minmini.SamplingOptions::public static Minmini.SamplingOptions Greedy { get; }
+Minmini.SamplingOptions::public System.Boolean Equals(Minmini.SamplingOptions other)
+Minmini.SamplingOptions::public System.Int32 RepetitionWindow { get; init; }
+Minmini.SamplingOptions::public System.Int32 TopK { get; init; }
+Minmini.SamplingOptions::public System.Nullable<System.UInt64> Seed { get; init; }
+Minmini.SamplingOptions::public System.Single RepetitionPenalty { get; init; }
+Minmini.SamplingOptions::public System.Single Temperature { get; init; }
+Minmini.SamplingOptions::public System.Single TopP { get; init; }
+Minmini.SamplingOptions::public virtual System.Boolean Equals(System.Object obj)
+Minmini.SamplingOptions::public virtual System.Int32 GetHashCode()
+Minmini.SamplingOptions::public virtual System.String ToString()
+Minmini.TernaryModel : sealed class
+Minmini.TernaryModel::public Minmini.ModelInfo Info { get; }
+Minmini.TernaryModel::public Minmini.Tokenizer.ModelTokenizer Tokenizer { get; }
+Minmini.TernaryModel::public static System.Threading.Tasks.Task<Minmini.TernaryModel> LoadAsync(Minmini.ModelSource source, Minmini.ModelOptions options = null, System.Threading.CancellationToken cancellationToken = null)
+Minmini.TernaryModel::public static System.Threading.Tasks.Task<Minmini.TernaryModel> LoadAsync(System.String path, Minmini.ModelOptions options = null, System.Threading.CancellationToken cancellationToken = null)
+Minmini.TernaryModel::public System.Collections.Generic.IAsyncEnumerable<Minmini.GeneratedToken> GenerateAsync(System.Collections.Generic.IReadOnlyList<Minmini.ChatTurn> messages, Minmini.GenerationOptions options = null, System.Threading.CancellationToken cancellationToken = null)
+Minmini.TernaryModel::public System.Threading.Tasks.ValueTask DisposeAsync()
+Minmini.TernaryModel::public System.Void Dispose()
+Minmini.Tokenizer.ModelTokenizer : abstract class
+Minmini.Tokenizer.ModelTokenizer::public abstract Minmini.Tokenizer.TokenStreamDecoder CreateStreamDecoder()
+Minmini.Tokenizer.ModelTokenizer::public abstract System.Collections.Generic.IReadOnlyList<System.Int32> Encode(System.String text)
+Minmini.Tokenizer.ModelTokenizer::public abstract System.Int32 BeginOfSequenceId { get; }
+Minmini.Tokenizer.ModelTokenizer::public abstract System.Int32 EndOfSequenceId { get; }
+Minmini.Tokenizer.ModelTokenizer::public abstract System.Int32 VocabularySize { get; }
+Minmini.Tokenizer.ModelTokenizer::public abstract System.String Decode(System.ReadOnlySpan<System.Int32> tokens)
+Minmini.Tokenizer.TokenStreamDecoder : sealed class
+Minmini.Tokenizer.TokenStreamDecoder::public System.String Append(System.Int32 token)
+Minmini.Tokenizer.TokenStreamDecoder::public System.String Flush()
+Minmini.TokenizerErrorCodes : static class
+Minmini.TokenizerErrorCodes::public const System.String ChatFormat = MN2004
+Minmini.TokenizerErrorCodes::public const System.String PreTokenizer = MN2002
+Minmini.TokenizerErrorCodes::public const System.String UnsupportedModel = MN2001
+Minmini.TokenizerErrorCodes::public const System.String Vocabulary = MN2003
+Minmini.TokenizerException : sealed class Minmini.MinminiException
+Minmini.TokenizerException::public .ctor(System.String code, System.String message)

@@ -114,7 +114,7 @@ public sealed partial class ErrorCatalogueTests
     {
         Type[] exceptions =
         [
-            .. from assembly in new[] { typeof(IModelFile).Assembly, typeof(ITokenizer).Assembly, typeof(TernaryModel).Assembly }
+            .. from assembly in new[] { typeof(IModelFile).Assembly, typeof(ModelTokenizer).Assembly, typeof(TernaryModel).Assembly }
                from type in assembly.GetExportedTypes()
                where typeof(Exception).IsAssignableFrom(type)
                select type,
@@ -129,7 +129,7 @@ public sealed partial class ErrorCatalogueTests
     {
         Type[] types =
         [
-            .. from assembly in new[] { typeof(IModelFile).Assembly, typeof(ITokenizer).Assembly, typeof(TernaryModel).Assembly }
+            .. from assembly in new[] { typeof(IModelFile).Assembly, typeof(ModelTokenizer).Assembly, typeof(TernaryModel).Assembly }
                from type in assembly.GetExportedTypes()
                where typeof(Exception).IsAssignableFrom(type) || type.Name.EndsWith("ErrorCodes", StringComparison.Ordinal)
                select type,
@@ -149,7 +149,7 @@ public sealed class PublicRecordContractTests
     public void No_public_api_takes_hyperparameters_as_input()
     {
         Type hyperparameters = typeof(BitNetHyperparameters);
-        Assembly[] assemblies = [typeof(IModelFile).Assembly, typeof(ITokenizer).Assembly, typeof(TernaryModel).Assembly];
+        Assembly[] assemblies = [typeof(IModelFile).Assembly, typeof(ModelTokenizer).Assembly, typeof(TernaryModel).Assembly];
         string[] takers =
         [
             .. from type in assemblies.SelectMany(a => a.GetExportedTypes())
