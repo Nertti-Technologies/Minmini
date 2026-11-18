@@ -47,8 +47,11 @@ internal static class ModelCache
             }
             else
             {
-                // Applies to folders it creates; an existing folder keeps its mode.
-                Directory.CreateDirectory(folder, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+                // The mode applies only to the last folder CreateDirectory makes, not to parents it makes on the way,
+                // so the root is created first. An existing folder keeps its mode.
+                const UnixFileMode OwnerOnly = UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute;
+                Directory.CreateDirectory(fullRoot, OwnerOnly);
+                Directory.CreateDirectory(folder, OwnerOnly);
             }
 
             return file;

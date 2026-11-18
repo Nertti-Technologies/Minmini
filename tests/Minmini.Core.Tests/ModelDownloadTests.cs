@@ -277,6 +277,23 @@ public sealed class ModelDownloadTests : IDisposable
         Assert.EndsWith(OperatingSystem.IsWindows() || OperatingSystem.IsMacOS() ? "Minmini" + (OperatingSystem.IsWindows() ? Path.DirectorySeparatorChar + "Cache" : "") : "minmini", root, StringComparison.Ordinal);
     }
 
+    // Found on the macOS clean-machine test: a cache root Minmini created was left readable by other users.
+    [Fact]
+    public void Cache_folders_minmini_creates_are_owner_only_on_unix()
+    {
+        if (OperatingSystem.IsWindows())
+        {
+            Assert.Skip("Unix file modes only.");
+            return;
+        }
+
+        string root = Path.Combine(_cache, "new", "root");
+        ModelCache.PathFor(root, ModelManifest.Shipped.FindRepository("microsoft/bitnet-b1.58-2B-4T-gguf")!);
+        const UnixFileMode OwnerOnly = UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute;
+        Assert.Equal(OwnerOnly, File.GetUnixFileMode(root));
+        Assert.Equal(OwnerOnly, File.GetUnixFileMode(Path.Combine(root, "models")));
+    }
+
     [Fact]
     public void A_source_prints_no_local_path()
     {
