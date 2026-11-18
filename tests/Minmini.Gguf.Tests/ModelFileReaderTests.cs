@@ -50,7 +50,17 @@ public sealed class ModelFileReaderTests : IDisposable
         using ModelFileReader reader = ModelFileReader.Open(_path);
         string other = _path + ".other";
         File.WriteAllBytes(other, GgufBuilder.TinyBitNet(seed: 2).Build());
-        File.Move(other, _path, overwrite: true);
+        if (OperatingSystem.IsWindows())
+        {
+            // Windows refuses to replace a file that is open, which is the protection there.
+            Assert.ThrowsAny<UnauthorizedAccessException>(() => File.Move(other, _path, overwrite: true));
+            File.Delete(other);
+        }
+        else
+        {
+            File.Move(other, _path, overwrite: true);
+        }
+
         Assert.Equal(Convert.ToHexStringLower(SHA256.HashData(_bytes)), ReadAll(reader));
     }
 
