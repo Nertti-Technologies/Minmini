@@ -83,6 +83,32 @@ public sealed class KeyValueCacheTests
     }
 
     [Fact]
+    public void Commit_needs_a_reservation_and_reads_cover_only_held_positions()
+    {
+        var cache = new KeyValueCache(blockCount: 2, width: 2, maxLength: 4);
+        Assert.Throws<InvalidOperationException>(() => cache.Commit());
+        Assert.Equal(0, cache.Keys(0).Length);
+        Append(cache, 0);
+        Assert.Throws<InvalidOperationException>(() => cache.Commit());
+        Assert.Equal(1, cache.Length);
+        Assert.Equal(2, cache.Values(1).Length);
+        cache.Reserve();
+        Assert.Equal(4, cache.Keys(1).Length);
+    }
+
+    [Fact]
+    public void Rewind_cancels_a_reservation()
+    {
+        var cache = new KeyValueCache(blockCount: 2, width: 2, maxLength: 4);
+        Append(cache, 0);
+        cache.Reserve();
+        cache.Rewind(0);
+        Assert.Throws<InvalidOperationException>(() => cache.Write(0, [1f, 2f], [3f, 4f]));
+        Assert.Throws<InvalidOperationException>(() => cache.Commit());
+        Assert.Equal(0, cache.Length);
+    }
+
+    [Fact]
     public void Size_beyond_one_array_is_rejected() =>
         Assert.Throws<ArgumentOutOfRangeException>(() => new KeyValueCache(1, 1 << 20, 1 << 12));
 }
