@@ -9,7 +9,18 @@ namespace Minmini.Testing;
 /// <param name="Tokens">Prompt token IDs as the reference tokenized them.</param>
 /// <param name="Logits">Reference logits at the last prompt position, or null when the capture skipped them.</param>
 /// <param name="GreedyTokens">The reference's greedy continuation.</param>
-public sealed record GoldenPrompt(string Id, int[] Tokens, float[]? Logits, int[] GreedyTokens);
+public sealed record GoldenPrompt(string Id, int[] Tokens, float[]? Logits, int[] GreedyTokens)
+{
+    /// <summary>Why the reference stopped: <c>eos</c> when it produced an end token (not included in
+    /// <see cref="GreedyTokens"/>), <c>limit</c> at the token limit; null when the capture did not say.</summary>
+    public string? StopType { get; init; }
+
+    /// <summary>Full-precision logits at the last prompt position (comparison 3), or null when not captured.</summary>
+    public float[]? FullPrecisionLogits { get; init; }
+
+    /// <summary>Full-precision greedy continuation (comparison 3), or null when not captured.</summary>
+    public int[]? FullPrecisionGreedy { get; init; }
+}
 
 /// <summary>
 /// Golden data captured on the reference machine (P0-T07), kept outside the repository (decision 11). The folder
@@ -78,30 +89,53 @@ public sealed partial class GoldenFixtures
             throw new InvalidDataException($"{id}/tokens.json has no tokens.");
         }
 
-        string logitsPath = Path.Combine(folder, "logits.f32");
-        float[]? logits = null;
-        if (File.Exists(logitsPath))
-        {
-            byte[] bytes = File.ReadAllBytes(logitsPath);
-            if (bytes.Length % 4 != 0)
-            {
-                throw new InvalidDataException($"{id}/logits.f32 is {bytes.Length} bytes, not whole float32 values.");
-            }
-
-            logits = new float[bytes.Length / 4];
-            for (int i = 0; i < logits.Length; i++)
-            {
-                logits[i] = BinaryPrimitives.ReadSingleLittleEndian(bytes.AsSpan(i * 4));
-            }
-        }
-
+        float[]? logits = ReadLogits(id, folder, "logits.f32");
         using JsonDocument greedy = JsonDocument.Parse(File.ReadAllText(Path.Combine(folder, "greedy.json")));
         int[] greedyTokens = [.. greedy.RootElement.GetProperty("tokens").EnumerateArray().Select(t => t.GetInt32())];
         if (greedyTokens.Length == 0)
         {
             throw new InvalidDataException($"{id}/greedy.json has no tokens.");
         }
-        return new GoldenPrompt(id, tokens, logits, greedyTokens);
+
+        string? stopType = greedy.RootElement.TryGetProperty("stop_type", out JsonElement stop) && stop.ValueKind == JsonValueKind.String ? stop.GetString() : null;
+
+        int[]? fullPrecisionGreedy = null;
+        string fullPrecisionGreedyPath = Path.Combine(folder, "fp_greedy.json");
+        if (File.Exists(fullPrecisionGreedyPath))
+        {
+            using JsonDocument fp = JsonDocument.Parse(File.ReadAllText(fullPrecisionGreedyPath));
+            fullPrecisionGreedy = [.. fp.RootElement.GetProperty("tokens").EnumerateArray().Select(t => t.GetInt32())];
+        }
+
+        return new GoldenPrompt(id, tokens, logits, greedyTokens)
+        {
+            StopType = stopType,
+            FullPrecisionLogits = ReadLogits(id, folder, "fp_logits.f32"),
+            FullPrecisionGreedy = fullPrecisionGreedy,
+        };
+    }
+
+    private static float[]? ReadLogits(string id, string folder, string name)
+    {
+        string path = Path.Combine(folder, name);
+        if (!File.Exists(path))
+        {
+            return null;
+        }
+
+        byte[] bytes = File.ReadAllBytes(path);
+        if (bytes.Length == 0 || bytes.Length % 4 != 0)
+        {
+            throw new InvalidDataException($"{id}/{name} is {bytes.Length} bytes, not whole float32 values.");
+        }
+
+        float[] logits = new float[bytes.Length / 4];
+        for (int i = 0; i < logits.Length; i++)
+        {
+            logits[i] = BinaryPrimitives.ReadSingleLittleEndian(bytes.AsSpan(i * 4));
+        }
+
+        return logits;
     }
 
     [GeneratedRegex("^[a-z0-9][a-z0-9-]{0,63}$")]
