@@ -45,7 +45,8 @@ public sealed class TernaryModel : IDisposable
     public static Task<TernaryModel> LoadAsync(string path, ModelOptions? options = null, CancellationToken cancellationToken = default) =>
         LoadAsync(path, options, ModelManifest.Shipped, cancellationToken);
 
-    internal static Task<TernaryModel> LoadAsync(string path, ModelOptions? options, ModelManifest manifest, CancellationToken cancellationToken)
+    // A kernel other than the scalar one comes only from tests, which pass one that fails on purpose.
+    internal static Task<TernaryModel> LoadAsync(string path, ModelOptions? options, ModelManifest manifest, CancellationToken cancellationToken, ITernaryKernel? kernel = null)
     {
         ArgumentException.ThrowIfNullOrEmpty(path);
         options ??= new ModelOptions();
@@ -55,10 +56,10 @@ public sealed class TernaryModel : IDisposable
         }
 
         // WaitAsync lets the caller go on cancellation even if the open itself is stuck in the operating system.
-        return OnDedicatedThread(() => Load(path, options, manifest, cancellationToken), cancellationToken).WaitAsync(cancellationToken);
+        return OnDedicatedThread(() => Load(path, options, manifest, kernel ?? new ScalarTernaryKernel(), cancellationToken), cancellationToken).WaitAsync(cancellationToken);
     }
 
-    private static TernaryModel Load(string path, ModelOptions options, ModelManifest manifest, CancellationToken cancellationToken)
+    private static TernaryModel Load(string path, ModelOptions options, ModelManifest manifest, ITernaryKernel kernel, CancellationToken cancellationToken)
     {
         using ModelFileReader reader = ModelFileReader.Open(path);
 
@@ -80,7 +81,6 @@ public sealed class TernaryModel : IDisposable
         BpeTokenizer tokenizer = BpeTokenizer.Create(reader.Tokenizer, entry.PreTokenizer);
         ChatTemplate chat = ChatTemplate.Create(tokenizer, entry.ChatFormat);
 
-        var kernel = new ScalarTernaryKernel();
         var info = new ModelInfo(entry.Name, kernel.Name, contextTokens, weights.Hyperparameters.VocabularySize);
         return new TernaryModel(weights, kernel, tokenizer, chat, info);
     }

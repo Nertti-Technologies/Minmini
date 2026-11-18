@@ -341,6 +341,85 @@ public sealed class TernaryModelTests : IDisposable
         Assert.Equal(GenerationErrorCodes.InvalidOptions, (await Assert.ThrowsAsync<GenerationException>(() => Load(new ModelOptions { ContextTokens = contextTokens }, TestContext.Current.CancellationToken))).Code);
 
     [Fact]
+    public async Task A_fault_after_tokens_were_delivered_reaches_the_caller_after_them()
+    {
+        // Seed 5 is known to run past 4 tokens without a control token (the MN4002 test above).
+        GenerationOptions Seeded(int maxTokens) => new() { Sampling = new SamplingOptions { Seed = 5, Temperature = 1f, TopK = 0, TopP = 1f }, MaxTokens = maxTokens };
+        var kernel = new FaultingKernel();
+        using TernaryModel model = await TernaryModel.LoadAsync(_path, null, _manifest, TestContext.Current.CancellationToken, kernel);
+
+        // A 3-token reply feeds the prompt and 2 replied tokens; the next kernel call is the first one it never made.
+        List<GeneratedToken> reference = await Collect(model.GenerateAsync(s_hello, Seeded(3), TestContext.Current.CancellationToken));
+        Assert.True(reference.Count >= 3);
+        kernel.FailAfter(kernel.Calls);
+
+        var tokens = new List<GeneratedToken>();
+        InvalidOperationException ex = await Assert.ThrowsAsync<InvalidOperationException>(async () =>
+        {
+            await foreach (GeneratedToken token in model.GenerateAsync(s_hello, Seeded(50), TestContext.Current.CancellationToken))
+            {
+                tokens.Add(token);
+            }
+        });
+
+        // The reference may end with an item that only flushes an unfinished character; a failed stream is not flushed.
+        Assert.Same(FaultingKernel.Fault, ex);
+        Assert.Equal(reference.Take(3), tokens);
+    }
+
+    [Fact]
+    public async Task Disposing_the_model_lets_a_running_generation_finish()
+    {
+        TernaryModel model = await Load(cancellationToken: TestContext.Current.CancellationToken);
+        List<GeneratedToken> reference = await Collect(model.GenerateAsync(s_hello, Greedy(10), TestContext.Current.CancellationToken));
+        Assert.NotEmpty(reference);
+
+        var tokens = new List<GeneratedToken>();
+        await foreach (GeneratedToken token in model.GenerateAsync(s_hello, Greedy(10), TestContext.Current.CancellationToken))
+        {
+            if (tokens.Count == 0)
+            {
+                model.Dispose();
+            }
+
+            tokens.Add(token);
+        }
+
+        Assert.Equal(reference, tokens);
+        await Assert.ThrowsAsync<ObjectDisposedException>(() => Collect(model.GenerateAsync(s_hello, Greedy(1), TestContext.Current.CancellationToken)));
+    }
+
+    // The scalar kernel, failing on every call after a set number; the count is exact because a generation runs
+    // on one worker thread and finishes before Collect returns.
+    private sealed class FaultingKernel : ITernaryKernel
+    {
+        public static readonly InvalidOperationException Fault = new("injected kernel fault");
+
+        private readonly ScalarTernaryKernel _inner = new();
+        private long _limit = long.MaxValue;
+
+        public string Name => "faulting";
+
+        public long Calls { get; private set; }
+
+        public void FailAfter(long calls)
+        {
+            _limit = calls;
+            Calls = 0;
+        }
+
+        public void MultiplyRows(ReadOnlySpan<byte> packedRows, ReadOnlySpan<sbyte> activations, Span<int> output)
+        {
+            if (++Calls > _limit)
+            {
+                throw Fault;
+            }
+
+            _inner.MultiplyRows(packedRows, activations, output);
+        }
+    }
+
+    [Fact]
     public void Turns_and_tokens_do_not_print_their_text()
     {
         Assert.DoesNotContain("secret", new ChatTurn(ChatTurnRole.User, "secret").ToString(), StringComparison.Ordinal);
