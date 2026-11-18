@@ -129,8 +129,14 @@
           "xunit.v3.runner.common": "[4.0.3]"
         }
       },
-      "minmini.kernels": {
+      "minmini.gguf": {
         "type": "Project"
+      },
+      "minmini.kernels": {
+        "type": "Project",
+        "dependencies": {
+          "Minmini.Gguf": "[1.0.0, )"
+        }
       },
       "minmini.testing": {
         "type": "Project"
@@ -264,8 +270,14 @@
           "xunit.v3.runner.common": "[4.0.3]"
         }
       },
-      "minmini.kernels": {
+      "minmini.gguf": {
         "type": "Project"
+      },
+      "minmini.kernels": {
+        "type": "Project",
+        "dependencies": {
+          "Minmini.Gguf": "[1.0.0, )"
+        }
       },
       "minmini.testing": {
         "type": "Project"

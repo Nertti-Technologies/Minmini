@@ -14,7 +14,10 @@
         "type": "Project"
       },
       "minmini.kernels": {
-        "type": "Project"
+        "type": "Project",
+        "dependencies": {
+          "Minmini.Gguf": "[1.0.0, )"
+        }
       },
       "minmini.tokenizer": {
         "type": "Project"
@@ -33,7 +36,10 @@
         "type": "Project"
       },
       "minmini.kernels": {
-        "type": "Project"
+        "type": "Project",
+        "dependencies": {
+          "Minmini.Gguf": "[1.0.0, )"
+        }
       },
       "minmini.tokenizer": {
         "type": "Project"

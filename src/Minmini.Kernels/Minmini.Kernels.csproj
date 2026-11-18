@@ -6,4 +6,8 @@
          states what it depends on; removing the scalar fallback breaks unsupported CPUs. -->
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
   </PropertyGroup>
+  <ItemGroup>
+    <!-- The I2_S layout constants live with the format in Minmini.Gguf (ADR-002 allows this reference). -->
+    <ProjectReference Include="..\Minmini.Gguf\Minmini.Gguf.csproj" />
+  </ItemGroup>
 </Project>

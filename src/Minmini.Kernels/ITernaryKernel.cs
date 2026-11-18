@@ -1,0 +1,23 @@
+namespace Minmini.Kernels;
+
+/// <summary>
+/// Multiplies I2_S ternary weight rows by int8 activations, producing exact integer dot products. Every
+/// implementation (scalar, NEON, AVX2) must return the same integers for the same input, bit for bit.
+/// </summary>
+public interface ITernaryKernel
+{
+    /// <summary>Short name for logs and benchmark reports, for example <c>scalar</c>.</summary>
+    string Name { get; }
+
+    /// <summary>
+    /// For each of <paramref name="output"/>.Length rows: output[r] = sum over c of weight[r, c] * activations[c], where
+    /// weight[r, c] is the ternary digit -1, 0 or +1.
+    /// </summary>
+    /// <param name="packedRows">
+    /// Packed I2_S rows back to back, rowLength / 4 bytes each, without the scale block. Every 2-bit code must be 0, 1
+    /// or 2; codes are validated once when the model is loaded, not here.
+    /// </param>
+    /// <param name="activations">One quantized activation per column; its length is the row length.</param>
+    /// <param name="output">Receives one exact dot product per row.</param>
+    void MultiplyRows(ReadOnlySpan<byte> packedRows, ReadOnlySpan<sbyte> activations, Span<int> output);
+}
