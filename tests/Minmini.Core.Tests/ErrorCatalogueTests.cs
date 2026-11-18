@@ -123,6 +123,21 @@ public sealed partial class ErrorCatalogueTests
         Assert.All(exceptions, t => Assert.True(typeof(MinminiException).IsAssignableFrom(t), t.Name));
     }
 
+    // P4-T06a: one `using Minmini;` catches any error and names its code, whichever assembly raised it.
+    [Fact]
+    public void Every_exception_and_code_class_is_in_the_root_namespace()
+    {
+        Type[] types =
+        [
+            .. from assembly in new[] { typeof(IModelFile).Assembly, typeof(ITokenizer).Assembly, typeof(TernaryModel).Assembly }
+               from type in assembly.GetExportedTypes()
+               where typeof(Exception).IsAssignableFrom(type) || type.Name.EndsWith("ErrorCodes", StringComparison.Ordinal)
+               select type,
+        ];
+        Assert.Equal(9, types.Length);
+        Assert.All(types, t => Assert.Equal("Minmini", t.Namespace));
+    }
+
     [GeneratedRegex("^MN[1-9][0-9]{3}$")]
     private static partial Regex CodePattern();
 }

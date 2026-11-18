@@ -95,7 +95,7 @@ graph TD
 | `Minmini.Extensions.AI` | `IChatClient` adapter and dependency-injection registration | extension methods | Implemented |
 | `Minmini.Cli` | `run`, `verify` and `bench` commands | command line | Implemented |
 
-The core project's public types are in the namespace `Minmini`; the other projects use their project name as the namespace. The tokenizer and sampler are not extension points in version 1: `ITokenizer` lets you use the built-in tokenizer, not supply another, and the sampler is internal. Both can be opened later without breaking callers.
+The core project's public types, and every exception and error-code type from any project, are in the namespace `Minmini`, so one `using Minmini;` covers loading, generation and error handling. The other projects' remaining types use their project name as the namespace. The tokenizer and sampler are not extension points in version 1: `ITokenizer` lets you use the built-in tokenizer, not supply another, and the sampler is internal. Both can be opened later without breaking callers.
 
 Engineering rules that apply across the code base:
 
@@ -283,7 +283,7 @@ error MN1007: metadata key 'general.architecture' is missing. The file is not a 
 
 ## Error codes
 
-Every error a user can cause has a stable code; a code never changes meaning once released. Catch `MinminiException` and read `Code`.
+Every error a user can cause has a stable code; a code never changes meaning once released. Catch `MinminiException` (namespace `Minmini`) and read `Code`.
 
 | Code | Meaning |
 | --- | --- |

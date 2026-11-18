@@ -1,4 +1,4 @@
-namespace Minmini.Gguf;
+namespace Minmini;
 
 /// <summary>
 /// Stable codes for rejected model files (the MN1xxx range). A code is never reused for a different meaning.

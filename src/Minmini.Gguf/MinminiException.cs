@@ -1,4 +1,4 @@
-namespace Minmini.Gguf;
+namespace Minmini;
 
 /// <summary>
 /// Base of every Minmini error a caller can cause or meet: one <c>catch</c> reads the stable <see cref="Code"/> of any

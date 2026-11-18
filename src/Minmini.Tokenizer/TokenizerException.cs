@@ -1,6 +1,4 @@
-using Minmini.Gguf;
-
-namespace Minmini.Tokenizer;
+namespace Minmini;
 
 /// <summary>Stable error codes for tokenizer problems (MN2xxx). Codes never change meaning once released.</summary>
 public static class TokenizerErrorCodes

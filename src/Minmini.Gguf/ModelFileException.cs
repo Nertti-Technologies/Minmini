@@ -1,4 +1,4 @@
-namespace Minmini.Gguf;
+namespace Minmini;
 
 /// <summary>
 /// A model file was rejected. <see cref="MinminiException.Code"/> is stable across releases and says which rule the file broke;
