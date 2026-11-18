@@ -29,7 +29,10 @@ public static class ModelFileErrorCodes
     /// <summary>The model architecture is not supported.</summary>
     public const string UnsupportedArchitecture = "MN1008";
 
-    /// <summary>The file could not be opened or read.</summary>
+    /// <summary>
+    /// The file could not be opened or read. The message includes the operating system's reason, which names the full
+    /// path, so the user can tell which file failed (decision 32).
+    /// </summary>
     public const string Io = "MN1009";
 
     /// <summary>Tensor data holds a value its format does not allow, such as an invalid ternary code or scale.</summary>
