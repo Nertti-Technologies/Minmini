@@ -167,7 +167,7 @@ public sealed class TernaryModel : IDisposable, IAsyncDisposable
 
         // Created last, so a load that fails leaves no threads behind.
         var workers = new RowWorkers(options.Threads ?? Environment.ProcessorCount);
-        var info = new ModelInfo(entry.Name, kernel.Name, contextTokens, weights.Hyperparameters.VocabularySize) { Threads = workers.Threads };
+        var info = new ModelInfo(entry.Name, kernel.Name, contextTokens, weights.Hyperparameters.VocabularySize, workers.Threads);
         return new TernaryModel(weights, kernel, tokenizer, chat, info, workers);
     }
 

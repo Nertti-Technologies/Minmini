@@ -80,14 +80,14 @@ Minmini.ModelFileException : sealed class Minmini.MinminiException
 Minmini.ModelFileException::public .ctor(System.String code, System.String message, System.Exception innerException)
 Minmini.ModelFileException::public .ctor(System.String code, System.String message)
 Minmini.ModelInfo : sealed class
-Minmini.ModelInfo::public .ctor(System.String Name, System.String Kernel, System.Int32 ContextTokens, System.Int32 VocabularySize)
+Minmini.ModelInfo::public .ctor(System.String Name, System.String Kernel, System.Int32 ContextTokens, System.Int32 VocabularySize, System.Int32 Threads)
 Minmini.ModelInfo::public System.Boolean Equals(Minmini.ModelInfo other)
 Minmini.ModelInfo::public System.Int32 ContextTokens { get; init; }
 Minmini.ModelInfo::public System.Int32 Threads { get; init; }
 Minmini.ModelInfo::public System.Int32 VocabularySize { get; init; }
 Minmini.ModelInfo::public System.String Kernel { get; init; }
 Minmini.ModelInfo::public System.String Name { get; init; }
-Minmini.ModelInfo::public System.Void Deconstruct(ref System.String Name, ref System.String Kernel, ref System.Int32 ContextTokens, ref System.Int32 VocabularySize)
+Minmini.ModelInfo::public System.Void Deconstruct(ref System.String Name, ref System.String Kernel, ref System.Int32 ContextTokens, ref System.Int32 VocabularySize, ref System.Int32 Threads)
 Minmini.ModelInfo::public virtual System.Boolean Equals(System.Object obj)
 Minmini.ModelInfo::public virtual System.Int32 GetHashCode()
 Minmini.ModelInfo::public virtual System.String ToString()

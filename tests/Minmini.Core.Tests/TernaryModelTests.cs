@@ -45,7 +45,7 @@ public sealed class TernaryModelTests : IDisposable
     public async Task Loads_and_describes_the_model()
     {
         using TernaryModel model = await Load(new ModelOptions { ContextTokens = 32 }, TestContext.Current.CancellationToken);
-        Assert.Equal(new ModelInfo("Tiny test model", "scalar", 32, 259) { Threads = Environment.ProcessorCount }, model.Info);
+        Assert.Equal(new ModelInfo("Tiny test model", "scalar", 32, 259, Environment.ProcessorCount), model.Info);
         Assert.Equal("Hi", model.Tokenizer.Decode([.. model.Tokenizer.Encode("Hi")]));
     }
 

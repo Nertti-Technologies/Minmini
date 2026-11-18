@@ -43,11 +43,9 @@ public sealed record GenerationOptions
 /// <param name="Kernel">Ternary kernel in use.</param>
 /// <param name="ContextTokens">Longest conversation, in tokens, for this load.</param>
 /// <param name="VocabularySize">Number of token IDs.</param>
-public sealed record ModelInfo(string Name, string Kernel, int ContextTokens, int VocabularySize)
-{
-    /// <summary>Threads that compute each token, counting the generation's own thread (<see cref="ModelOptions.Threads"/>).</summary>
-    public int Threads { get; init; } = 1;
-}
+/// <param name="Threads">Threads that compute each token, counting the generation's own thread
+/// (<see cref="ModelOptions.Threads"/>).</param>
+public sealed record ModelInfo(string Name, string Kernel, int ContextTokens, int VocabularySize, int Threads);
 
 /// <summary>One generated token and the text it completes.</summary>
 /// <param name="Id">Token ID.</param>
