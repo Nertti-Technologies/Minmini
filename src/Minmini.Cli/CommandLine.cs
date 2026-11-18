@@ -256,7 +256,7 @@ internal sealed class CommandLine(Func<ModelSource, ModelOptions, CancellationTo
         double spread = median > 0 ? (sorted[^1] - sorted[0]) / median : 0;
         report.AppendLine(string.Create(
             CultureInfo.InvariantCulture,
-            $"{label,-27}{median.ToString(format, CultureInfo.InvariantCulture),10}{sorted[0].ToString(format, CultureInfo.InvariantCulture),10}{sorted[^1].ToString(format, CultureInfo.InvariantCulture),10}{spread,8:P0}"));
+            $"{label,-27}{median.ToString(format, CultureInfo.InvariantCulture),10}{sorted[0].ToString(format, CultureInfo.InvariantCulture),10}{sorted[^1].ToString(format, CultureInfo.InvariantCulture),10}{spread.ToString("0%", CultureInfo.InvariantCulture),9}"));
     }
 
     private async Task<Reply> GenerateAsync(TernaryModel model, IReadOnlyList<ChatTurn> turns, GenerationOptions options, bool write, CancellationToken cancellationToken)

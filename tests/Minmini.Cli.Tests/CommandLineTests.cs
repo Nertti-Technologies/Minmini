@@ -134,7 +134,7 @@ public sealed class CommandLineTests : IDisposable
         Assert.Equal(CommandLine.Success, await Run("bench", "-m", _path, "--runs", "3", "--warmup", "1", "--max-tokens", "4", "-p", "secret prompt text"));
         string report = _output.ToString();
         Assert.Contains("runs         3 measured, 1 warm-up discarded; greedy;", report, StringComparison.Ordinal);
-        Assert.Matches(@"generation \(tok/s\)\s+[\d.]+\s+[\d.]+\s+[\d.]+\s+\d+\s?%", report);
+        Assert.Matches(@"generation \(tok/s\)\s+[\d.]+\s+[\d.]+\s+[\d.]+\s+\d+%", report);
         Assert.Contains("first token (s)", report, StringComparison.Ordinal);
         Assert.Contains("peak memory (MB)", report, StringComparison.Ordinal);
         Assert.Contains("fewer than 10 measured runs", report, StringComparison.Ordinal);
