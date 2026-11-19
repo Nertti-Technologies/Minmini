@@ -13,6 +13,9 @@ public sealed class KernelSelectorTests
 
         public void MultiplyRows(ReadOnlySpan<byte> packedRows, ReadOnlySpan<sbyte> activations, Span<int> output) =>
             throw new NotSupportedException();
+
+        public void MultiplyRowsBatch(ReadOnlySpan<byte> packedRows, ReadOnlySpan<sbyte> activations, int tokens, Span<int> output) =>
+            throw new NotSupportedException();
     }
 
     private static readonly KernelSelector.Candidate s_neon = new("neon", f => f.Neon, () => new FakeKernel("neon"));

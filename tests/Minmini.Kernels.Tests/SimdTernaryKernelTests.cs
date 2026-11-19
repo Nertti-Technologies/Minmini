@@ -14,7 +14,7 @@ public sealed class SimdTernaryKernelTests
 
     public static TheoryData<string> Simd() => [.. KernelSelector.Candidates.Select(c => c.Name).Where(n => n != "scalar")];
 
-    private static ITernaryKernel Kernel(string name)
+    internal static ITernaryKernel Kernel(string name)
     {
         KernelSelector.Candidate candidate = KernelSelector.Candidates.Single(c => c.Name == name);
         if (!candidate.Supports(CpuFeatures.Detect()))

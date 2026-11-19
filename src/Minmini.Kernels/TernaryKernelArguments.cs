@@ -23,4 +23,18 @@ internal static class TernaryKernelArguments
             throw new ArgumentException($"{rowCount} rows of {rowLength} weights need {(long)rowCount * (rowLength / 4)} packed bytes, not {packedRows.Length}.", nameof(packedRows));
         }
     }
+
+    /// <summary>Checks a batch and returns the row length: every vector has it, and the output is rows times tokens.</summary>
+    public static int CheckBatch(ReadOnlySpan<byte> packedRows, ReadOnlySpan<sbyte> activations, int tokens, int outputLength, int maxRowLength)
+    {
+        ArgumentOutOfRangeException.ThrowIfLessThan(tokens, 1);
+        if (activations.Length % tokens != 0 || outputLength % tokens != 0)
+        {
+            throw new ArgumentException($"{tokens} tokens need activations and output in whole multiples of {tokens}, not {activations.Length} and {outputLength}.", nameof(tokens));
+        }
+
+        int rowLength = activations.Length / tokens;
+        Check(packedRows, activations[..rowLength], outputLength / tokens, maxRowLength);
+        return rowLength;
+    }
 }

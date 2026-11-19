@@ -545,6 +545,16 @@ public sealed class TernaryModelTests : IDisposable
 
             _inner.MultiplyRows(packedRows, activations, output);
         }
+
+        public void MultiplyRowsBatch(ReadOnlySpan<byte> packedRows, ReadOnlySpan<sbyte> activations, int tokens, Span<int> output)
+        {
+            if (++Calls > _limit)
+            {
+                throw Fault;
+            }
+
+            _inner.MultiplyRowsBatch(packedRows, activations, tokens, output);
+        }
     }
 
     [Fact]

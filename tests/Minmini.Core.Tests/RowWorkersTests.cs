@@ -274,6 +274,9 @@ public sealed class KernelBenchmarkTests
             _scalar.MultiplyRows(packedRows, activations, output);
             output[^1]++;
         }
+
+        public void MultiplyRowsBatch(ReadOnlySpan<byte> packedRows, ReadOnlySpan<sbyte> activations, int tokens, Span<int> output) =>
+            throw new NotSupportedException();
     }
 
     [Theory]

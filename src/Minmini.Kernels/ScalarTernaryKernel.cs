@@ -23,31 +23,48 @@ internal sealed class ScalarTernaryKernel : ITernaryKernel
     /// <inheritdoc />
     public void MultiplyRows(ReadOnlySpan<byte> packedRows, ReadOnlySpan<sbyte> activations, Span<int> output)
     {
-        int rowLength = activations.Length;
         TernaryKernelArguments.Check(packedRows, activations, output.Length, MaxRowLength);
-
-        int rowBytes = rowLength / 4;
+        int rowBytes = activations.Length / 4;
         for (int r = 0; r < output.Length; r++)
         {
-            ReadOnlySpan<byte> row = packedRows.Slice(r * rowBytes, rowBytes);
-            int sum = 0;
-            for (int block = 0; block < rowLength / I2SWeights.BlockElements; block++)
-            {
-                ReadOnlySpan<byte> bytes = row.Slice(block * I2SWeights.BlockBytes, I2SWeights.BlockBytes);
-                ReadOnlySpan<sbyte> x = activations.Slice(block * I2SWeights.BlockElements, I2SWeights.BlockElements);
-
-                // Byte k holds weights k, k + 32, k + 64 and k + 96 in bits 7-6, 5-4, 3-2 and 1-0; code - 1 is the digit.
-                for (int k = 0; k < I2SWeights.BlockBytes; k++)
-                {
-                    int b = bytes[k];
-                    sum += (((b >> 6) & 3) - 1) * x[k];
-                    sum += (((b >> 4) & 3) - 1) * x[k + 32];
-                    sum += (((b >> 2) & 3) - 1) * x[k + 64];
-                    sum += ((b & 3) - 1) * x[k + 96];
-                }
-            }
-
-            output[r] = sum;
+            output[r] = Row(packedRows.Slice(r * rowBytes, rowBytes), activations);
         }
+    }
+
+    /// <inheritdoc />
+    public void MultiplyRowsBatch(ReadOnlySpan<byte> packedRows, ReadOnlySpan<sbyte> activations, int tokens, Span<int> output)
+    {
+        int rowLength = TernaryKernelArguments.CheckBatch(packedRows, activations, tokens, output.Length, MaxRowLength);
+        int rowBytes = rowLength / 4;
+        for (int r = 0; r < output.Length / tokens; r++)
+        {
+            ReadOnlySpan<byte> row = packedRows.Slice(r * rowBytes, rowBytes);
+            for (int t = 0; t < tokens; t++)
+            {
+                output[(r * tokens) + t] = Row(row, activations.Slice(t * rowLength, rowLength));
+            }
+        }
+    }
+
+    private static int Row(ReadOnlySpan<byte> row, ReadOnlySpan<sbyte> activations)
+    {
+        int sum = 0;
+        for (int block = 0; block < activations.Length / I2SWeights.BlockElements; block++)
+        {
+            ReadOnlySpan<byte> bytes = row.Slice(block * I2SWeights.BlockBytes, I2SWeights.BlockBytes);
+            ReadOnlySpan<sbyte> x = activations.Slice(block * I2SWeights.BlockElements, I2SWeights.BlockElements);
+
+            // Byte k holds weights k, k + 32, k + 64 and k + 96 in bits 7-6, 5-4, 3-2 and 1-0; code - 1 is the digit.
+            for (int k = 0; k < I2SWeights.BlockBytes; k++)
+            {
+                int b = bytes[k];
+                sum += (((b >> 6) & 3) - 1) * x[k];
+                sum += (((b >> 4) & 3) - 1) * x[k + 32];
+                sum += (((b >> 2) & 3) - 1) * x[k + 64];
+                sum += ((b & 3) - 1) * x[k + 96];
+            }
+        }
+
+        return sum;
     }
 }

@@ -46,6 +46,100 @@ internal sealed class NeonTernaryKernel(bool dotProduct) : ITernaryKernel
         }
     }
 
+    /// <inheritdoc />
+    public void MultiplyRowsBatch(ReadOnlySpan<byte> packedRows, ReadOnlySpan<sbyte> activations, int tokens, Span<int> output)
+    {
+        int rowLength = TernaryKernelArguments.CheckBatch(packedRows, activations, tokens, output.Length, ScalarTernaryKernel.MaxRowLength);
+        int rowBytes = rowLength / 4;
+        ref byte packed = ref MemoryMarshal.GetReference(packedRows);
+        ref sbyte x = ref MemoryMarshal.GetReference(activations);
+        for (int r = 0; r < output.Length / tokens; r++)
+        {
+            ref byte row = ref Unsafe.Add(ref packed, (nint)r * rowBytes);
+            Span<int> sums = output.Slice(r * tokens, tokens);
+            for (int t = 0; t < tokens; t += TileTokens)
+            {
+                if (_dotProduct)
+                {
+                    TileDot(ref row, ref x, rowLength, t, tokens, sums);
+                }
+                else
+                {
+                    // Without SDOT the widening multiplies dominate and cannot be shared; only the row read is.
+                    for (int u = t; u < Math.Min(t + TileTokens, tokens); u++)
+                    {
+                        sums[u] = RowWidening(ref row, ref Unsafe.Add(ref x, (nint)u * rowLength), rowBytes);
+                    }
+                }
+            }
+        }
+    }
+
+    // Tokens sharing one unpacking of each block: four, one accumulator each, so the dot products of different
+    // tokens do not wait on each other (as the four bit-pair accumulators do in RowDot).
+    private const int TileTokens = 4;
+
+    // Tokens first to first + 3 of one row. A tile past the last token repeats the last token's activations, so every
+    // load stays inside the activations; those sums are computed and dropped.
+    [MethodImpl(MethodImplOptions.AggressiveOptimization)]
+    private static void TileDot(ref byte row, ref sbyte x, int rowLength, int first, int tokens, Span<int> sums)
+    {
+        ref sbyte x0 = ref Unsafe.Add(ref x, (nint)first * rowLength);
+        ref sbyte x1 = ref Unsafe.Add(ref x, (nint)Math.Min(first + 1, tokens - 1) * rowLength);
+        ref sbyte x2 = ref Unsafe.Add(ref x, (nint)Math.Min(first + 2, tokens - 1) * rowLength);
+        ref sbyte x3 = ref Unsafe.Add(ref x, (nint)Math.Min(first + 3, tokens - 1) * rowLength);
+        Vector128<int> sum0 = Vector128<int>.Zero, sum1 = Vector128<int>.Zero, sum2 = Vector128<int>.Zero, sum3 = Vector128<int>.Zero;
+        int rowBytes = rowLength / 4;
+        for (int b = 0; b < rowBytes; b += I2SWeights.BlockBytes)
+        {
+            nint at = (nint)b * 4;
+            Vector128<byte> low = Vector128.LoadUnsafe(ref row, (nuint)b);
+            Vector128<byte> high = Vector128.LoadUnsafe(ref row, (nuint)(b + 16));
+
+            // The eight digit vectors of the block in activation order: offsets 0, 16, 32, ..., 112.
+            Vector128<sbyte> d0 = Digits(AdvSimd.ShiftRightLogical(low, 6)), d1 = Digits(AdvSimd.ShiftRightLogical(high, 6));
+            Vector128<sbyte> d2 = Digits(AdvSimd.ShiftRightLogical(low, 4)), d3 = Digits(AdvSimd.ShiftRightLogical(high, 4));
+            Vector128<sbyte> d4 = Digits(AdvSimd.ShiftRightLogical(low, 2)), d5 = Digits(AdvSimd.ShiftRightLogical(high, 2));
+            Vector128<sbyte> d6 = Digits(low), d7 = Digits(high);
+            sum0 = Block(sum0, ref Unsafe.Add(ref x0, at), d0, d1, d2, d3, d4, d5, d6, d7);
+            sum1 = Block(sum1, ref Unsafe.Add(ref x1, at), d0, d1, d2, d3, d4, d5, d6, d7);
+            sum2 = Block(sum2, ref Unsafe.Add(ref x2, at), d0, d1, d2, d3, d4, d5, d6, d7);
+            sum3 = Block(sum3, ref Unsafe.Add(ref x3, at), d0, d1, d2, d3, d4, d5, d6, d7);
+        }
+
+        int count = Math.Min(TileTokens, tokens - first);
+        sums[first] = Vector128.Sum(sum0);
+        if (count > 1)
+        {
+            sums[first + 1] = Vector128.Sum(sum1);
+        }
+
+        if (count > 2)
+        {
+            sums[first + 2] = Vector128.Sum(sum2);
+        }
+
+        if (count > 3)
+        {
+            sums[first + 3] = Vector128.Sum(sum3);
+        }
+    }
+
+    // One block of one token: eight dot products into one accumulator. Each lane sums a subset of the row's products,
+    // inside the bound in the remarks.
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static Vector128<int> Block(Vector128<int> sum, ref sbyte x, Vector128<sbyte> d0, Vector128<sbyte> d1, Vector128<sbyte> d2, Vector128<sbyte> d3, Vector128<sbyte> d4, Vector128<sbyte> d5, Vector128<sbyte> d6, Vector128<sbyte> d7)
+    {
+        sum = Dp.DotProduct(sum, d0, Vector128.LoadUnsafe(ref x));
+        sum = Dp.DotProduct(sum, d1, Vector128.LoadUnsafe(ref x, 16));
+        sum = Dp.DotProduct(sum, d2, Vector128.LoadUnsafe(ref x, 32));
+        sum = Dp.DotProduct(sum, d3, Vector128.LoadUnsafe(ref x, 48));
+        sum = Dp.DotProduct(sum, d4, Vector128.LoadUnsafe(ref x, 64));
+        sum = Dp.DotProduct(sum, d5, Vector128.LoadUnsafe(ref x, 80));
+        sum = Dp.DotProduct(sum, d6, Vector128.LoadUnsafe(ref x, 96));
+        return Dp.DotProduct(sum, d7, Vector128.LoadUnsafe(ref x, 112));
+    }
+
     // Compiled fully optimised at once rather than through tiering: nearly all generation time is spent here. In one
     // 3-run smoke bench on the M3 Max (19 Nov, not an ADR-003 result) the first shape timed ran about four times
     // slower without it. It also gives up dynamic PGO for this method; the ADR-003 runs decide whether to keep it.

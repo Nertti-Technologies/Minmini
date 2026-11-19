@@ -44,6 +44,98 @@ internal sealed class Avx2TernaryKernel : ITernaryKernel
         }
     }
 
+    /// <inheritdoc />
+    public void MultiplyRowsBatch(ReadOnlySpan<byte> packedRows, ReadOnlySpan<sbyte> activations, int tokens, Span<int> output)
+    {
+        int rowLength = TernaryKernelArguments.CheckBatch(packedRows, activations, tokens, output.Length, ScalarTernaryKernel.MaxRowLength);
+        int rowBytes = rowLength / 4;
+
+        // sum(x) per token, once per call. Batches are small (decision 52); a larger one allocates rather than
+        // overflowing the stack.
+        Span<int> activationSums = tokens <= MaxStackTokens ? stackalloc int[MaxStackTokens] : new int[tokens];
+        for (int t = 0; t < tokens; t++)
+        {
+            activationSums[t] = Sum(activations.Slice(t * rowLength, rowLength));
+        }
+
+        ref byte packed = ref MemoryMarshal.GetReference(packedRows);
+        ref sbyte x = ref MemoryMarshal.GetReference(activations);
+        for (int r = 0; r < output.Length / tokens; r++)
+        {
+            ref byte row = ref Unsafe.Add(ref packed, (nint)r * rowBytes);
+            Span<int> sums = output.Slice(r * tokens, tokens);
+            for (int t = 0; t < tokens; t += TileTokens)
+            {
+                Tile(ref row, ref x, rowLength, t, tokens, sums);
+            }
+
+            for (int t = 0; t < tokens; t++)
+            {
+                sums[t] = unchecked(sums[t] - activationSums[t]);
+            }
+        }
+    }
+
+    private const int MaxStackTokens = 64;
+
+    // Tokens sharing one unpacking of each block, one accumulator each.
+    private const int TileTokens = 4;
+
+    // sum(code * x) for tokens first to first + 3 of one row, modulo 2^32. A tile past the last token repeats the last
+    // token's activations, so every load stays inside the activations; those sums are computed and dropped.
+    [MethodImpl(MethodImplOptions.AggressiveOptimization)]
+    private static void Tile(ref byte row, ref sbyte x, int rowLength, int first, int tokens, Span<int> sums)
+    {
+        ref sbyte x0 = ref Unsafe.Add(ref x, (nint)first * rowLength);
+        ref sbyte x1 = ref Unsafe.Add(ref x, (nint)Math.Min(first + 1, tokens - 1) * rowLength);
+        ref sbyte x2 = ref Unsafe.Add(ref x, (nint)Math.Min(first + 2, tokens - 1) * rowLength);
+        ref sbyte x3 = ref Unsafe.Add(ref x, (nint)Math.Min(first + 3, tokens - 1) * rowLength);
+        Vector256<int> sum0 = Vector256<int>.Zero, sum1 = Vector256<int>.Zero, sum2 = Vector256<int>.Zero, sum3 = Vector256<int>.Zero;
+        Vector256<byte> mask = Vector256.Create((byte)3);
+        int rowBytes = rowLength / 4;
+        for (int b = 0; b < rowBytes; b += I2SWeights.BlockBytes)
+        {
+            nint at = (nint)b * 4;
+            Vector256<byte> bytes = Vector256.LoadUnsafe(ref row, (nuint)b);
+            Vector256<byte> c0 = Avx2.And(Avx2.ShiftRightLogical(bytes.AsInt16(), 6).AsByte(), mask);
+            Vector256<byte> c1 = Avx2.And(Avx2.ShiftRightLogical(bytes.AsInt16(), 4).AsByte(), mask);
+            Vector256<byte> c2 = Avx2.And(Avx2.ShiftRightLogical(bytes.AsInt16(), 2).AsByte(), mask);
+            Vector256<byte> c3 = Avx2.And(bytes, mask);
+            sum0 = Block(sum0, ref Unsafe.Add(ref x0, at), c0, c1, c2, c3);
+            sum1 = Block(sum1, ref Unsafe.Add(ref x1, at), c0, c1, c2, c3);
+            sum2 = Block(sum2, ref Unsafe.Add(ref x2, at), c0, c1, c2, c3);
+            sum3 = Block(sum3, ref Unsafe.Add(ref x3, at), c0, c1, c2, c3);
+        }
+
+        int count = Math.Min(TileTokens, tokens - first);
+        sums[first] = Vector256.Sum(sum0);
+        if (count > 1)
+        {
+            sums[first + 1] = Vector256.Sum(sum1);
+        }
+
+        if (count > 2)
+        {
+            sums[first + 2] = Vector256.Sum(sum2);
+        }
+
+        if (count > 3)
+        {
+            sums[first + 3] = Vector256.Sum(sum3);
+        }
+    }
+
+    // One block of one token, with the bounds of CodeDot: the 16-bit pair sums stay at most 3,072 in size.
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static Vector256<int> Block(Vector256<int> sum, ref sbyte x, Vector256<byte> c0, Vector256<byte> c1, Vector256<byte> c2, Vector256<byte> c3)
+    {
+        Vector256<short> pairs = Avx2.MultiplyAddAdjacent(c0, Vector256.LoadUnsafe(ref x));
+        pairs = Avx2.Add(pairs, Avx2.MultiplyAddAdjacent(c1, Vector256.LoadUnsafe(ref x, 32)));
+        pairs = Avx2.Add(pairs, Avx2.MultiplyAddAdjacent(c2, Vector256.LoadUnsafe(ref x, 64)));
+        pairs = Avx2.Add(pairs, Avx2.MultiplyAddAdjacent(c3, Vector256.LoadUnsafe(ref x, 96)));
+        return Avx2.Add(sum, Avx2.MultiplyAddAdjacent(pairs, Vector256.Create((short)1)));
+    }
+
     // sum(code * x) over one row, modulo 2^32.
     // Compiled fully optimised at once rather than through tiering: nearly all generation time is spent here. In one
     // 3-run smoke bench on the M3 Max (19 Nov, not an ADR-003 result) the first shape timed ran about four times
