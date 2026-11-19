@@ -437,7 +437,7 @@ internal sealed class CommandLine(Func<ModelSource, ModelOptions, CancellationTo
         Stat(report, "generation (tok/s)", runs.Select(r => r.Reply.GenerationSpeed), "0.00");
         Stat(report, "peak memory (MB)", runs.Select(r => r.PeakBytes / 1_000_000.0), "0");
         Line($"prompt speed is prompt tokens over the time to the first reply token, which includes that token's output head and sampling");
-        Line($"not measured kernel speed (Phase 3 micro-benchmarks)");
+        Line($"kernel speed is measured separately: minmini bench --kernels");
         Line($"peak memory is the process working set, sampled every {PeakMemorySampler.Interval.TotalMilliseconds:0} ms; record the CPU model by hand");
         if (runs.Count < 10)
         {
