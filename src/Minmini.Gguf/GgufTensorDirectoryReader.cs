@@ -93,7 +93,8 @@ internal static class GgufTensorDirectoryReader
             }
 
             // Tensors are copied whole into arrays. The largest in the official file, the embedding, is 656,670,720
-            // bytes (128,256 x 2,560 x 2), about a third of the limit.
+            // bytes (128,256 x 2,560 x 2), about a third of the limit. The forward pass indexes the embedding in int
+            // because of this cap; raising it means revisiting the checked offsets in ForwardPass.LogitsJob.
             if (tensorBytes > Array.MaxLength)
             {
                 throw new ModelFileException(

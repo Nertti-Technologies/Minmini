@@ -308,7 +308,9 @@ internal sealed class ForwardPass
         protected override void Run(int start, int end)
         {
             int e = pass._p.EmbeddingLength;
-            pass._head.MultiplyRows(pass._weights.Embedding.AsSpan(start * e, (end - start) * e), pass._normed, pass._logits.AsSpan(start, end - start));
+            // Checked: vocabulary x embedding fits an int only because Minmini.Gguf caps tensors at Array.MaxLength
+            // (P3 review S2-2); a wrapped offset would read the wrong rows.
+            pass._head.MultiplyRows(pass._weights.Embedding.AsSpan(checked(start * e), checked((end - start) * e)), pass._normed, pass._logits.AsSpan(start, end - start));
         }
     }
 }

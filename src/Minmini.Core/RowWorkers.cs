@@ -179,39 +179,63 @@ internal sealed class RowWorkers : IDisposable
 
     private void Work()
     {
-        int seen = Volatile.Read(ref _posted);
+        // Look for work first; when there is none, spin for a new post, and only then sleep. A worker that finds a post
+        // whose chunks are already taken looks again rather than sleeping, and one that finishes a job looks at once
+        // for another already waiting (P3 review C2-2).
         while (true)
         {
-            // The next product usually follows within the spin; only then is the lock taken.
-            long end = SpinEnd();
-            while (Volatile.Read(ref _posted) == seen && !Volatile.Read(ref _stopping) && Spinning(end))
-            {
-            }
-
             RowJob? job;
+            int seen;
             lock (_jobs)
             {
-                while ((job = Next()) is null)
+                job = Next();
+                seen = _posted;
+                if (job is not null)
                 {
-                    // Ends when stopped, or when no work came for the idle timeout; Run starts it again if needed.
-                    if (_stopping)
-                    {
-                        _workers--;
-                        return;
-                    }
+                    job.Helpers++;
+                }
+                else if (_stopping)
+                {
+                    _workers--;
+                    return;
+                }
+            }
 
-                    _sleeping++;
-                    bool woken = Monitor.Wait(_jobs, _idleTimeout);
-                    _sleeping--;
-                    if (!woken && Next() is null)
-                    {
-                        _workers--;
-                        return;
-                    }
+            if (job is null)
+            {
+                long end = SpinEnd();
+                while (Volatile.Read(ref _posted) == seen && !Volatile.Read(ref _stopping) && Spinning(end))
+                {
                 }
 
-                seen = _posted;
-                job.Helpers++;
+                if (Volatile.Read(ref _posted) != seen || Volatile.Read(ref _stopping))
+                {
+                    continue;
+                }
+
+                lock (_jobs)
+                {
+                    while ((job = Next()) is null)
+                    {
+                        // Ends when stopped, or when no work came for the idle timeout; Run starts it again if needed.
+                        if (_stopping)
+                        {
+                            _workers--;
+                            return;
+                        }
+
+                        _sleeping++;
+                        bool woken = Monitor.Wait(_jobs, _idleTimeout);
+                        _sleeping--;
+                        if (!woken && Next() is null)
+                        {
+                            _workers--;
+                            return;
+                        }
+                    }
+
+                    job.Helpers++;
+                }
             }
 
             job.Help();

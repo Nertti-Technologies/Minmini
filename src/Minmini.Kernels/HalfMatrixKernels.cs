@@ -98,10 +98,13 @@ internal sealed class ScalarHalfMatrixKernel : IHalfMatrixKernel
 /// multiply-adds per token for the official model, the largest single cost once the ternary products use SIMD.
 /// Without the scalar fallback: a CPU or runtime without accelerated vectors would have no head kernel.
 /// <para>
-/// Half to float: for a finite half h, the float with bits ((h &amp; 0x7FFF) &lt;&lt; 13) is h's magnitude times
-/// 2^-112 exactly (normal halves land on normal floats, subnormal halves on subnormal floats with the same digits), so
-/// multiplying by 2^112 restores it exactly; the sign bit is then copied. Infinities (exponent 31) are mapped to float
-/// infinity explicitly, though the loader refuses them (MN1010).
+/// Half to float, exactly and without ever forming a subnormal float, so neither a CPU's slow path for subnormal
+/// operands nor a thread's flush-to-zero mode (which native code in the process could set) can change the result
+/// (P3 reviews C2-1, S2-1): a normal half is rebased in integer arithmetic (fraction shifted into place, exponent bias
+/// raised by 127 - 15 = 112); a subnormal half is its 10-bit fraction, converted to float, times 2^-24, all normal
+/// values; an infinity (exponent 31, refused at load as MN1010) is mapped explicitly. The sign bit is then copied.
+/// The products and sums that follow are ordinary float arithmetic: like the scalar kernel, they assume the IEEE
+/// default mode .NET runs managed code in (limit recorded in ADR-003).
 /// </para>
 /// </remarks>
 internal sealed class VectorHalfMatrixKernel : IHalfMatrixKernel
@@ -170,8 +173,8 @@ internal sealed class VectorHalfMatrixKernel : IHalfMatrixKernel
         return ScalarHalfMatrixKernel.Combine(lanes);
     }
 
-    // 2^112, from its bits: exponent 112 + 127, no fraction.
-    private static readonly float TwoTo112 = BitConverter.Int32BitsToSingle((112 + 127) << 23);
+    // 2^-24, from its bits: the value of one unit of a subnormal half's fraction.
+    private static readonly float TwoToMinus24 = BitConverter.Int32BitsToSingle((127 - 24) << 23);
 
     // Eight halves to two vectors of four floats, exactly (see remarks).
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -182,10 +185,13 @@ internal sealed class VectorHalfMatrixKernel : IHalfMatrixKernel
 
         static Vector128<float> Convert(Vector128<uint> h)
         {
-            Vector128<uint> magnitude = (h & Vector128.Create(0x7FFFu)) << 13;
-            Vector128<float> value = magnitude.AsSingle() * Vector128.Create(TwoTo112);
-            Vector128<uint> infinite = Vector128.Equals(h & Vector128.Create(0x7C00u), Vector128.Create(0x7C00u));
-            Vector128<uint> result = Vector128.ConditionalSelect(infinite, Vector128.Create(0x7F800000u) | (magnitude & Vector128.Create(0x007FE000u)), value.AsUInt32());
+            Vector128<uint> exponent = h & Vector128.Create(0x7C00u);
+            Vector128<uint> fraction = h & Vector128.Create(0x03FFu);
+            Vector128<uint> normal = ((h & Vector128.Create(0x7FFFu)) << 13) + Vector128.Create(112u << 23);
+            Vector128<uint> subnormal = (Vector128.ConvertToSingle(fraction.AsInt32()) * Vector128.Create(TwoToMinus24)).AsUInt32();
+            Vector128<uint> infinite = Vector128.Create(0x7F800000u) | (fraction << 13);
+            Vector128<uint> result = Vector128.ConditionalSelect(Vector128.Equals(exponent, Vector128<uint>.Zero), subnormal, normal);
+            result = Vector128.ConditionalSelect(Vector128.Equals(exponent, Vector128.Create(0x7C00u)), infinite, result);
             return (result | ((h & Vector128.Create(0x8000u)) << 16)).AsSingle();
         }
     }
