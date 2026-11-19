@@ -1,0 +1,192 @@
+using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
+using System.Runtime.Intrinsics;
+
+namespace Minmini.Kernels;
+
+/// <summary>
+/// Multiplies half-precision weight rows by float activations: the output head, whose weights are the tied token
+/// embedding (decision 51). Float sums depend on their order, so the order is part of this contract and every
+/// implementation follows it exactly, making the results bit-identical on every CPU:
+/// element i of a row is added to lane i mod <see cref="Lanes"/>, each product and each sum rounded to float on its own
+/// (no fused multiply-add); then the lanes combine as (l + l[16]) for l in 0..15, then (l + l[8]) for 0..7, then
+/// (l + l[4]) for 0..3, then (l0 + l2) + (l1 + l3). One instance serves every thread of a model, so implementations
+/// keep no mutable state.
+/// </summary>
+internal interface IHalfMatrixKernel
+{
+    /// <summary>Lanes in the summation order.</summary>
+    const int Lanes = 32;
+
+    /// <summary>Short name for benchmark reports, for example <c>vector128</c>.</summary>
+    string Name { get; }
+
+    /// <summary>For each of <paramref name="output"/>.Length rows: output[r] = the ordered sum of row r times x.</summary>
+    /// <param name="rows">Rows back to back, x.Length values each; every value finite (refused at load otherwise).</param>
+    /// <param name="x">The activations; their length is the row length.</param>
+    /// <param name="output">Receives one sum per row.</param>
+    void MultiplyRows(ReadOnlySpan<Half> rows, ReadOnlySpan<float> x, Span<float> output);
+}
+
+/// <summary>Shared argument checks, so both implementations reject the same inputs.</summary>
+internal static class HalfMatrixArguments
+{
+    public static void Check(ReadOnlySpan<Half> rows, ReadOnlySpan<float> x, int rowCount)
+    {
+        if (x.IsEmpty)
+        {
+            throw new ArgumentException("The row length must be positive.", nameof(x));
+        }
+
+        if ((long)rowCount * x.Length != rows.Length)
+        {
+            throw new ArgumentException($"{rowCount} rows of {x.Length} values need {(long)rowCount * x.Length} values, not {rows.Length}.", nameof(rows));
+        }
+    }
+}
+
+/// <summary>
+/// The plain C# head kernel: the definition of the summation order, and the fallback on CPUs without 128-bit vectors
+/// (or with them switched off by the runtime's knobs). Removing it would leave those CPUs with no head kernel.
+/// </summary>
+internal sealed class ScalarHalfMatrixKernel : IHalfMatrixKernel
+{
+    /// <inheritdoc />
+    public string Name => "scalar";
+
+    /// <inheritdoc />
+    public void MultiplyRows(ReadOnlySpan<Half> rows, ReadOnlySpan<float> x, Span<float> output)
+    {
+        HalfMatrixArguments.Check(rows, x, output.Length);
+        Span<float> lanes = stackalloc float[IHalfMatrixKernel.Lanes];
+        for (int r = 0; r < output.Length; r++)
+        {
+            ReadOnlySpan<Half> row = rows.Slice(r * x.Length, x.Length);
+            lanes.Clear();
+            for (int i = 0; i < x.Length; i++)
+            {
+                float product = (float)row[i] * x[i];
+                lanes[i % IHalfMatrixKernel.Lanes] += product;
+            }
+
+            output[r] = Combine(lanes);
+        }
+    }
+
+    /// <summary>The fixed combining tree; the vector kernel ends with the same additions.</summary>
+    internal static float Combine(Span<float> lanes)
+    {
+        for (int width = IHalfMatrixKernel.Lanes / 2; width >= 4; width /= 2)
+        {
+            for (int l = 0; l < width; l++)
+            {
+                lanes[l] += lanes[l + width];
+            }
+        }
+
+        return (lanes[0] + lanes[2]) + (lanes[1] + lanes[3]);
+    }
+}
+
+/// <summary>
+/// The head kernel on 128-bit vectors: NEON on ARM64, SSE2 on x86-64, through the portable Vector128 API.
+/// </summary>
+/// <remarks>
+/// Couples to: Vector128 hardware acceleration in System.Runtime.Intrinsics (ADR-002 allows intrinsics only in this
+/// project) and the lane order in <see cref="IHalfMatrixKernel"/>: eight 4-lane accumulators are lanes 0-3, 4-7, ...,
+/// 28-31, and their combination below is the scalar tree written for vectors. Why: the head is about 328 million
+/// multiply-adds per token for the official model, the largest single cost once the ternary products use SIMD.
+/// Without the scalar fallback: a CPU or runtime without accelerated vectors would have no head kernel.
+/// <para>
+/// Half to float: for a finite half h, the float with bits ((h &amp; 0x7FFF) &lt;&lt; 13) is h's magnitude times
+/// 2^-112 exactly (normal halves land on normal floats, subnormal halves on subnormal floats with the same digits), so
+/// multiplying by 2^112 restores it exactly; the sign bit is then copied. Infinities (exponent 31) are mapped to float
+/// infinity explicitly, though the loader refuses them (MN1010).
+/// </para>
+/// </remarks>
+internal sealed class VectorHalfMatrixKernel : IHalfMatrixKernel
+{
+    /// <inheritdoc />
+    public string Name => "vector128";
+
+    /// <inheritdoc />
+    public void MultiplyRows(ReadOnlySpan<Half> rows, ReadOnlySpan<float> x, Span<float> output)
+    {
+        HalfMatrixArguments.Check(rows, x, output.Length);
+        ReadOnlySpan<ushort> bits = MemoryMarshal.Cast<Half, ushort>(rows);
+        for (int r = 0; r < output.Length; r++)
+        {
+            output[r] = Row(bits.Slice(r * x.Length, x.Length), x);
+        }
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveOptimization)]
+    private static float Row(ReadOnlySpan<ushort> row, ReadOnlySpan<float> x)
+    {
+        ref ushort w = ref MemoryMarshal.GetReference(row);
+        ref float a = ref MemoryMarshal.GetReference(x);
+        Vector128<float> s0 = default, s1 = default, s2 = default, s3 = default, s4 = default, s5 = default, s6 = default, s7 = default;
+        int whole = x.Length - (x.Length % IHalfMatrixKernel.Lanes);
+        for (int i = 0; i < whole; i += IHalfMatrixKernel.Lanes)
+        {
+            (Vector128<float> f0, Vector128<float> f1) = ToSingle(Vector128.LoadUnsafe(ref w, (nuint)i));
+            (Vector128<float> f2, Vector128<float> f3) = ToSingle(Vector128.LoadUnsafe(ref w, (nuint)(i + 8)));
+            (Vector128<float> f4, Vector128<float> f5) = ToSingle(Vector128.LoadUnsafe(ref w, (nuint)(i + 16)));
+            (Vector128<float> f6, Vector128<float> f7) = ToSingle(Vector128.LoadUnsafe(ref w, (nuint)(i + 24)));
+            s0 += f0 * Vector128.LoadUnsafe(ref a, (nuint)i);
+            s1 += f1 * Vector128.LoadUnsafe(ref a, (nuint)(i + 4));
+            s2 += f2 * Vector128.LoadUnsafe(ref a, (nuint)(i + 8));
+            s3 += f3 * Vector128.LoadUnsafe(ref a, (nuint)(i + 12));
+            s4 += f4 * Vector128.LoadUnsafe(ref a, (nuint)(i + 16));
+            s5 += f5 * Vector128.LoadUnsafe(ref a, (nuint)(i + 20));
+            s6 += f6 * Vector128.LoadUnsafe(ref a, (nuint)(i + 24));
+            s7 += f7 * Vector128.LoadUnsafe(ref a, (nuint)(i + 28));
+        }
+
+        if (whole == x.Length)
+        {
+            // The scalar tree on whole vectors: width 16 adds s(k) and s(k + 4), width 8 adds the results two apart,
+            // width 4 adds the last two; then the four remaining lanes as (0 + 2) + (1 + 3).
+            Vector128<float> t = ((s0 + s4) + (s2 + s6)) + ((s1 + s5) + (s3 + s7));
+            return (t[0] + t[2]) + (t[1] + t[3]);
+        }
+
+        // A row that is not a whole number of steps: the remaining elements continue their lanes in order.
+        Span<float> lanes = stackalloc float[IHalfMatrixKernel.Lanes];
+        s0.CopyTo(lanes);
+        s1.CopyTo(lanes[4..]);
+        s2.CopyTo(lanes[8..]);
+        s3.CopyTo(lanes[12..]);
+        s4.CopyTo(lanes[16..]);
+        s5.CopyTo(lanes[20..]);
+        s6.CopyTo(lanes[24..]);
+        s7.CopyTo(lanes[28..]);
+        for (int i = whole; i < x.Length; i++)
+        {
+            float product = (float)BitConverter.UInt16BitsToHalf(row[i]) * x[i];
+            lanes[i % IHalfMatrixKernel.Lanes] += product;
+        }
+
+        return ScalarHalfMatrixKernel.Combine(lanes);
+    }
+
+    // 2^112, from its bits: exponent 112 + 127, no fraction.
+    private static readonly float TwoTo112 = BitConverter.Int32BitsToSingle((112 + 127) << 23);
+
+    // Eight halves to two vectors of four floats, exactly (see remarks).
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static (Vector128<float> Lower, Vector128<float> Upper) ToSingle(Vector128<ushort> halves)
+    {
+        (Vector128<uint> lower, Vector128<uint> upper) = Vector128.Widen(halves);
+        return (Convert(lower), Convert(upper));
+
+        static Vector128<float> Convert(Vector128<uint> h)
+        {
+            Vector128<uint> magnitude = (h & Vector128.Create(0x7FFFu)) << 13;
+            Vector128<float> value = magnitude.AsSingle() * Vector128.Create(TwoTo112);
+            Vector128<uint> infinite = Vector128.Equals(h & Vector128.Create(0x7C00u), Vector128.Create(0x7C00u));
+            Vector128<uint> result = Vector128.ConditionalSelect(infinite, Vector128.Create(0x7F800000u) | (magnitude & Vector128.Create(0x007FE000u)), value.AsUInt32());
+            return (result | ((h & Vector128.Create(0x8000u)) << 16)).AsSingle();
+        }
+    }
+}

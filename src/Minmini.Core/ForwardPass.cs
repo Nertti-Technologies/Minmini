@@ -14,6 +14,7 @@ internal sealed class ForwardPass
 {
     private readonly BitNetWeights _weights;
     private readonly ITernaryKernel _kernel;
+    private readonly IHalfMatrixKernel _head;
     private readonly BitNetHyperparameters _p;
     private readonly int _headDimension;
     private readonly int _kvWidth;
@@ -44,12 +45,14 @@ internal sealed class ForwardPass
     /// <param name="initialCapacity">Positions the cache holds before it first grows; tests lower it to exercise
     /// growth.</param>
     /// <param name="workers">Threads for the row-wise products; null means the calling thread only.</param>
-    public ForwardPass(BitNetWeights weights, ITernaryKernel kernel, int? contextLength = null, int initialCapacity = KeyValueCache.DefaultInitialCapacity, RowWorkers? workers = null)
+    /// <param name="head">The output-head kernel; null selects one for this CPU. Every head kernel gives the same bits.</param>
+    public ForwardPass(BitNetWeights weights, ITernaryKernel kernel, int? contextLength = null, int initialCapacity = KeyValueCache.DefaultInitialCapacity, RowWorkers? workers = null, IHalfMatrixKernel? head = null)
     {
         ArgumentNullException.ThrowIfNull(weights);
         ArgumentNullException.ThrowIfNull(kernel);
         _weights = weights;
         _kernel = kernel;
+        _head = head ?? KernelSelector.SelectHead();
         _p = weights.Hyperparameters;
         int length = contextLength ?? _p.ContextLength;
         ArgumentOutOfRangeException.ThrowIfLessThan(length, 1, nameof(contextLength));
@@ -305,10 +308,7 @@ internal sealed class ForwardPass
         protected override void Run(int start, int end)
         {
             int e = pass._p.EmbeddingLength;
-            for (int t = start; t < end; t++)
-            {
-                pass._logits[t] = TransformerMath.Dot(pass._weights.Embedding.AsSpan(t * e, e), pass._normed);
-            }
+            pass._head.MultiplyRows(pass._weights.Embedding.AsSpan(start * e, (end - start) * e), pass._normed, pass._logits.AsSpan(start, end - start));
         }
     }
 }

@@ -85,15 +85,4 @@ internal static class TransformerMath
         }
     }
 
-    /// <summary>Float dot product of half-precision weights with float activations.</summary>
-    public static float Dot(ReadOnlySpan<Half> weights, ReadOnlySpan<float> x)
-    {
-        float sum = 0;
-        for (int i = 0; i < x.Length; i++)
-        {
-            sum += (float)weights[i] * x[i];
-        }
-
-        return sum;
-    }
 }
