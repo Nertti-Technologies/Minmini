@@ -132,18 +132,18 @@ internal sealed class VectorHalfMatrixKernel : IHalfMatrixKernel
         int whole = x.Length - (x.Length % IHalfMatrixKernel.Lanes);
         for (int i = 0; i < whole; i += IHalfMatrixKernel.Lanes)
         {
-            (Vector128<float> f0, Vector128<float> f1) = ToSingle(Vector128.LoadUnsafe(ref w, (nuint)i));
-            (Vector128<float> f2, Vector128<float> f3) = ToSingle(Vector128.LoadUnsafe(ref w, (nuint)(i + 8)));
-            (Vector128<float> f4, Vector128<float> f5) = ToSingle(Vector128.LoadUnsafe(ref w, (nuint)(i + 16)));
-            (Vector128<float> f6, Vector128<float> f7) = ToSingle(Vector128.LoadUnsafe(ref w, (nuint)(i + 24)));
-            s0 += f0 * Vector128.LoadUnsafe(ref a, (nuint)i);
-            s1 += f1 * Vector128.LoadUnsafe(ref a, (nuint)(i + 4));
-            s2 += f2 * Vector128.LoadUnsafe(ref a, (nuint)(i + 8));
-            s3 += f3 * Vector128.LoadUnsafe(ref a, (nuint)(i + 12));
-            s4 += f4 * Vector128.LoadUnsafe(ref a, (nuint)(i + 16));
-            s5 += f5 * Vector128.LoadUnsafe(ref a, (nuint)(i + 20));
-            s6 += f6 * Vector128.LoadUnsafe(ref a, (nuint)(i + 24));
-            s7 += f7 * Vector128.LoadUnsafe(ref a, (nuint)(i + 28));
+            Vector128<ushort> h0 = Vector128.LoadUnsafe(ref w, (nuint)i);
+            Vector128<ushort> h1 = Vector128.LoadUnsafe(ref w, (nuint)(i + 8));
+            Vector128<ushort> h2 = Vector128.LoadUnsafe(ref w, (nuint)(i + 16));
+            Vector128<ushort> h3 = Vector128.LoadUnsafe(ref w, (nuint)(i + 24));
+            s0 += ToSingle(Vector128.WidenLower(h0)) * Vector128.LoadUnsafe(ref a, (nuint)i);
+            s1 += ToSingle(Vector128.WidenUpper(h0)) * Vector128.LoadUnsafe(ref a, (nuint)(i + 4));
+            s2 += ToSingle(Vector128.WidenLower(h1)) * Vector128.LoadUnsafe(ref a, (nuint)(i + 8));
+            s3 += ToSingle(Vector128.WidenUpper(h1)) * Vector128.LoadUnsafe(ref a, (nuint)(i + 12));
+            s4 += ToSingle(Vector128.WidenLower(h2)) * Vector128.LoadUnsafe(ref a, (nuint)(i + 16));
+            s5 += ToSingle(Vector128.WidenUpper(h2)) * Vector128.LoadUnsafe(ref a, (nuint)(i + 20));
+            s6 += ToSingle(Vector128.WidenLower(h3)) * Vector128.LoadUnsafe(ref a, (nuint)(i + 24));
+            s7 += ToSingle(Vector128.WidenUpper(h3)) * Vector128.LoadUnsafe(ref a, (nuint)(i + 28));
         }
 
         if (whole == x.Length)
@@ -173,26 +173,25 @@ internal sealed class VectorHalfMatrixKernel : IHalfMatrixKernel
         return ScalarHalfMatrixKernel.Combine(lanes);
     }
 
-    // 2^-24, from its bits: the value of one unit of a subnormal half's fraction.
-    private static readonly float TwoToMinus24 = BitConverter.Int32BitsToSingle((127 - 24) << 23);
+    // 2^-24, the value of one unit of a subnormal half's fraction; exact, being a power of two. A constant, not a static
+    // field: reading a static field in the loop made the JIT check class initialisation there and spill every vector.
+    private const float TwoToMinus24 = 1f / 16_777_216f;
 
-    // Eight halves to two vectors of four floats, exactly (see remarks).
+    // Four halves (zero-extended to 32 bits) to four floats, exactly (see remarks). Inlined: as a call it spilled every
+    // accumulator around eight calls per 32 values, which cost more than the arithmetic. Classified by the magnitude
+    // alone, which saves masking out the exponent and fraction (13 vector operations per four values instead of 17):
+    // magnitudes below 0x400 are subnormal (or zero), and from 0x7C00 on infinite (or NaN). The subnormal conversion
+    // is computed for every lane but kept only where it applies; for the others it is a normal float too, so no
+    // subnormal is ever formed.
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private static (Vector128<float> Lower, Vector128<float> Upper) ToSingle(Vector128<ushort> halves)
+    private static Vector128<float> ToSingle(Vector128<uint> h)
     {
-        (Vector128<uint> lower, Vector128<uint> upper) = Vector128.Widen(halves);
-        return (Convert(lower), Convert(upper));
-
-        static Vector128<float> Convert(Vector128<uint> h)
-        {
-            Vector128<uint> exponent = h & Vector128.Create(0x7C00u);
-            Vector128<uint> fraction = h & Vector128.Create(0x03FFu);
-            Vector128<uint> normal = ((h & Vector128.Create(0x7FFFu)) << 13) + Vector128.Create(112u << 23);
-            Vector128<uint> subnormal = (Vector128.ConvertToSingle(fraction.AsInt32()) * Vector128.Create(TwoToMinus24)).AsUInt32();
-            Vector128<uint> infinite = Vector128.Create(0x7F800000u) | (fraction << 13);
-            Vector128<uint> result = Vector128.ConditionalSelect(Vector128.Equals(exponent, Vector128<uint>.Zero), subnormal, normal);
-            result = Vector128.ConditionalSelect(Vector128.Equals(exponent, Vector128.Create(0x7C00u)), infinite, result);
-            return (result | ((h & Vector128.Create(0x8000u)) << 16)).AsSingle();
-        }
+        Vector128<uint> magnitude = h & Vector128.Create(0x7FFFu);
+        Vector128<uint> shifted = magnitude << 13;
+        Vector128<uint> normal = shifted + Vector128.Create(112u << 23);
+        Vector128<uint> subnormal = (Vector128.ConvertToSingle(magnitude.AsInt32()) * Vector128.Create(TwoToMinus24)).AsUInt32();
+        Vector128<uint> result = Vector128.ConditionalSelect(Vector128.LessThan(magnitude, Vector128.Create(0x0400u)), subnormal, normal);
+        result = Vector128.ConditionalSelect(Vector128.GreaterThanOrEqual(magnitude, Vector128.Create(0x7C00u)), shifted | Vector128.Create(0x7F800000u), result);
+        return (result | ((h ^ magnitude) << 16)).AsSingle();
     }
 }
