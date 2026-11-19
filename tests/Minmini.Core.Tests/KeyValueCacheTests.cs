@@ -138,4 +138,15 @@ public sealed class KeyValueCacheTests
         Assert.Throws<InvalidOperationException>(() => cache.Reserve(6));
         Assert.Equal(3, cache.Length);
     }
+
+    // Review note 5: a refused reservation drops any earlier one, so nothing stale can be committed.
+    [Fact]
+    public void A_refused_reservation_leaves_nothing_to_commit()
+    {
+        var cache = new KeyValueCache(blockCount: 1, width: 2, maxLength: 4);
+        cache.Reserve(2);
+        Assert.Throws<InvalidOperationException>(() => cache.Reserve(5));
+        Assert.Throws<InvalidOperationException>(cache.Commit);
+        Assert.Equal(0, cache.Length);
+    }
 }

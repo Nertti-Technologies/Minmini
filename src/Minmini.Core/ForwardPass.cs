@@ -25,8 +25,8 @@ internal sealed class ForwardPass
     private readonly KeyValueCache _cache;
 
     /// <summary>
-    /// Most prompt tokens processed together (decision 52): scratch for 16 tokens is about 1.6 MB for the official
-    /// model. An estimate, tuned in Phase B (PB-T04).
+    /// Most prompt tokens processed together (decision 52): scratch for 16 tokens is 2,945,024 bytes (about 2.9 MB) for
+    /// the official model. An estimate, tuned in Phase B (PB-T04).
     /// </summary>
     public const int MaxBatch = 16;
 

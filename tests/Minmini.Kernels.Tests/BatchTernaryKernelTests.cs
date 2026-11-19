@@ -88,25 +88,31 @@ public sealed class BatchTernaryKernelTests
         AssertEqualsSingle(kernel, [.. Enumerable.Repeat((byte)0xFF, Length / 4)], x, 5, 1);
     }
 
-    // The single-token bound holds per token: two tokens at the longest row, at the four extreme sums, so the AVX2 wrap
-    // and the tile's dropped duplicate sums are both exercised.
+    // The single-token bound holds per token: five tokens at the longest row, alternating -128 and 127, so every
+    // accumulator of a full tile and the next tile's first reach the extreme sums and the AVX2 wrap (review note 3).
     [Theory]
     [MemberData(nameof(All))]
     public void Sums_exactly_at_the_overflow_bound(string name)
     {
         ITernaryKernel kernel = SimdTernaryKernelTests.Kernel(name);
         int rowLength = ScalarTernaryKernel.MaxRowLength / 128 * 128;
-        sbyte[] x = new sbyte[2 * rowLength];
-        x.AsSpan(0, rowLength).Fill(-128);
-        x.AsSpan(rowLength).Fill(127);
+        const int Tokens = 5;
+        sbyte[] x = new sbyte[Tokens * rowLength];
+        for (int t = 0; t < Tokens; t++)
+        {
+            x.AsSpan(t * rowLength, rowLength).Fill(t % 2 == 0 ? (sbyte)-128 : (sbyte)127);
+        }
+
         foreach ((byte codes, long digit) in new[] { ((byte)0xAA, 1L), ((byte)0x00, -1L) })
         {
             byte[] packed = new byte[rowLength / 4];
             Array.Fill(packed, codes);
-            int[] output = new int[2];
-            kernel.MultiplyRowsBatch(packed, x, 2, output);
-            Assert.Equal(digit * -128 * rowLength, output[0]);
-            Assert.Equal(digit * 127 * rowLength, output[1]);
+            int[] output = new int[Tokens];
+            kernel.MultiplyRowsBatch(packed, x, Tokens, output);
+            for (int t = 0; t < Tokens; t++)
+            {
+                Assert.Equal(digit * (t % 2 == 0 ? -128 : 127) * rowLength, output[t]);
+            }
         }
     }
 

@@ -308,6 +308,44 @@ public sealed class ForwardPassTests
         Assert.Equal(reference, pass.Next(3).ToArray());
     }
 
+    // Review minor 2: a batch that fails after earlier blocks have written its reserved positions still leaves the cache
+    // as it was; the next token's logits match a pass that never saw the batch, bit for bit.
+    private sealed class FailingKernel(int failOnCall) : ITernaryKernel
+    {
+        private readonly ScalarTernaryKernel _inner = new();
+        private int _calls;
+
+        public string Name => "failing";
+
+        public void MultiplyRows(ReadOnlySpan<byte> packedRows, ReadOnlySpan<sbyte> activations, Span<int> output) =>
+            _inner.MultiplyRows(packedRows, activations, output);
+
+        public void MultiplyRowsBatch(ReadOnlySpan<byte> packedRows, ReadOnlySpan<sbyte> activations, int tokens, Span<int> output)
+        {
+            if (++_calls == failOnCall)
+            {
+                throw new InvalidOperationException("injected");
+            }
+
+            _inner.MultiplyRowsBatch(packedRows, activations, tokens, output);
+        }
+    }
+
+    [Fact]
+    public void A_batch_failing_part_way_leaves_the_cache_unchanged()
+    {
+        // Seven batch products per block on one thread: call 10 fails in the second block, after the first wrote keys
+        // and values for every reserved position.
+        var pass = new ForwardPass(s_longer, new FailingKernel(failOnCall: 10));
+        pass.Advance(1);
+        Assert.Throws<InvalidOperationException>(() => pass.Advance([3, 4, 5], TestContext.Current.CancellationToken));
+        Assert.Equal(1, pass.Position);
+
+        var fresh = new ForwardPass(s_longer, new ScalarTernaryKernel());
+        fresh.Advance(1);
+        Assert.Equal(fresh.Next(6).ToArray().Select(BitConverter.SingleToInt32Bits), pass.Next(6).ToArray().Select(BitConverter.SingleToInt32Bits));
+    }
+
     // Cancellation is checked before each block of a batch: a cancelled batch stops and leaves the cache as it was.
     [Fact]
     public void A_cancelled_batch_leaves_the_cache_unchanged()

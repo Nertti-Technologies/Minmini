@@ -68,6 +68,9 @@ internal sealed class KeyValueCache
     public void Reserve(int count)
     {
         ArgumentOutOfRangeException.ThrowIfLessThan(count, 1);
+
+        // Dropped first, so a refused or failed reservation never leaves an earlier one to be committed.
+        _reserved = 0;
         if (Length > MaxLength - count)
         {
             throw new InvalidOperationException($"The sequence has reached the context length of {MaxLength} tokens.");
@@ -75,16 +78,20 @@ internal sealed class KeyValueCache
 
         if (Length + count > Capacity)
         {
-            while (Length + count > Capacity)
+            int capacity = Capacity;
+            while (Length + count > capacity)
             {
-                Capacity = (int)Math.Min(2L * Capacity, MaxLength);
+                capacity = (int)Math.Min(2L * capacity, MaxLength);
             }
 
+            // Capacity is raised only once every array has grown, so running out of memory part way leaves it true.
             for (int b = 0; b < _keys.Length; b++)
             {
-                Array.Resize(ref _keys[b], Capacity * Width);
-                Array.Resize(ref _values[b], Capacity * Width);
+                Array.Resize(ref _keys[b], capacity * Width);
+                Array.Resize(ref _values[b], capacity * Width);
             }
+
+            Capacity = capacity;
         }
 
         _reserved = count;
