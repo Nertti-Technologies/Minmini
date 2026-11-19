@@ -192,14 +192,15 @@ public sealed class ForwardPassTests
         var pass = new ForwardPass(s_tiny, new ScalarTernaryKernel(), initialCapacity: 16);
         pass.Next(1);
         pass.Advance(2);
-        long before = GC.GetAllocatedBytesForCurrentThread();
-        for (int i = 0; i < 6; i++)
-        {
-            pass.Advance(i);
-            pass.Next(7 - i);
-        }
 
-        Assert.Equal(0, GC.GetAllocatedBytesForCurrentThread() - before);
+        // Each step runs two tokens and rewinds them, so the cache never grows; immune to one-time runtime costs.
+        int step = 0;
+        Assert.Equal(0, WarmUp.QuietestBatch(() =>
+        {
+            pass.Advance(step % 8);
+            pass.Next(7 - (step++ % 8));
+            pass.Rewind(2);
+        }));
     }
 
     // P3-T05: the thread count changes only the speed. Every row is split (minimum 1 row per chunk), so the tiny

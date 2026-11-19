@@ -31,6 +31,15 @@ internal sealed class RowWorkers : IDisposable
     /// </summary>
     public static readonly TimeSpan DefaultIdleTimeout = TimeSpan.FromSeconds(10);
 
+    /// <summary>
+    /// How long a worker, or a caller waiting for helpers, spins before it blocks: products within a token come tens of
+    /// microseconds apart, and waking a blocked thread costs about as much as a small product (P3-R3b, decision 51).
+    /// An estimate, checked with the chunk probe on the M3 Max.
+    /// </summary>
+    internal static readonly TimeSpan SpinTime = TimeSpan.FromMicroseconds(50);
+
+    private static readonly long s_spinTicks = Math.Max(1, (long)(SpinTime.TotalSeconds * System.Diagnostics.Stopwatch.Frequency));
+
     private readonly List<RowJob> _jobs = new(8);
     private readonly int _minimumRows;
     private readonly TimeSpan _idleTimeout;
@@ -39,6 +48,12 @@ internal sealed class RowWorkers : IDisposable
     // Guarded by _jobs.
     private int _workers;
     private bool _stopping;
+
+    // Threads blocked in Monitor.Wait, guarded by _jobs: pulses are sent only when someone is asleep.
+    private int _sleeping;
+
+    // Bumped under _jobs each time a job is posted; spinning workers watch it without the lock.
+    private int _posted;
 
     /// <param name="threads">Threads in all, counting the caller; 1 runs everything on the caller.</param>
     /// <param name="minimumRows">Fewest rows per chunk; tests lower it so small models are split too.</param>
@@ -83,7 +98,11 @@ internal sealed class RowWorkers : IDisposable
             lock (_jobs)
             {
                 _jobs.Add(job);
-                Monitor.PulseAll(_jobs);
+                Volatile.Write(ref _posted, _posted + 1);
+                if (_sleeping > 0)
+                {
+                    Monitor.PulseAll(_jobs);
+                }
 
                 // Workers that ended while idle are started again. Allocates only then, never in steady use.
                 try
@@ -108,7 +127,9 @@ internal sealed class RowWorkers : IDisposable
                     _jobs.Remove(job);
                     while (job.Helpers > 0)
                     {
+                        _sleeping++;
                         Monitor.Wait(_jobs);
+                        _sleeping--;
                     }
 
                     throw;
@@ -120,13 +141,25 @@ internal sealed class RowWorkers : IDisposable
         if (shared)
         {
             // Every chunk is claimed; wait for workers still running theirs. Once removed and with no helpers, no
-            // worker can touch the job again, so the caller may reuse it at once.
+            // worker can touch the job again, so the caller may reuse it at once. Removed first, so no worker joins
+            // while the caller spins; helpers usually finish within the spin, sparing a block and a wake-up.
             lock (_jobs)
             {
                 _jobs.Remove(job);
+            }
+
+            long end = SpinEnd();
+            while (job.Helpers > 0 && Spinning(end))
+            {
+            }
+
+            lock (_jobs)
+            {
                 while (job.Helpers > 0)
                 {
+                    _sleeping++;
                     Monitor.Wait(_jobs);
+                    _sleeping--;
                 }
             }
         }
@@ -146,31 +179,62 @@ internal sealed class RowWorkers : IDisposable
 
     private void Work()
     {
+        int seen = Volatile.Read(ref _posted);
         while (true)
         {
+            // The next product usually follows within the spin; only then is the lock taken.
+            long end = SpinEnd();
+            while (Volatile.Read(ref _posted) == seen && !Volatile.Read(ref _stopping) && Spinning(end))
+            {
+            }
+
             RowJob? job;
             lock (_jobs)
             {
                 while ((job = Next()) is null)
                 {
                     // Ends when stopped, or when no work came for the idle timeout; Run starts it again if needed.
-                    if (_stopping || !Monitor.Wait(_jobs, _idleTimeout) && Next() is null)
+                    if (_stopping)
+                    {
+                        _workers--;
+                        return;
+                    }
+
+                    _sleeping++;
+                    bool woken = Monitor.Wait(_jobs, _idleTimeout);
+                    _sleeping--;
+                    if (!woken && Next() is null)
                     {
                         _workers--;
                         return;
                     }
                 }
 
+                seen = _posted;
                 job.Helpers++;
             }
 
             job.Help();
             lock (_jobs)
             {
-                job.Helpers--;
-                Monitor.PulseAll(_jobs);
+                // The waiting caller is the only thread this can concern, and only once the last helper leaves.
+                if (--job.Helpers == 0 && _sleeping > 0)
+                {
+                    Monitor.PulseAll(_jobs);
+                }
             }
         }
+    }
+
+    // Spin loops: a deadline SpinTime from now, then one short pause per check until it passes. Written as plain
+    // loops at the call sites, not a delegate, so steady use allocates nothing. Whatever ends a spin is checked
+    // again under the lock.
+    private static long SpinEnd() => System.Diagnostics.Stopwatch.GetTimestamp() + s_spinTicks;
+
+    private static bool Spinning(long end)
+    {
+        Thread.SpinWait(8);
+        return System.Diagnostics.Stopwatch.GetTimestamp() < end;
     }
 
     // Called under the lock: the first job with chunks still unclaimed.
@@ -196,8 +260,17 @@ internal abstract class RowJob
     private int _next;
     private Exception? _failure;
 
-    /// <summary>Workers inside <see cref="Help"/>; guarded by the <see cref="RowWorkers"/> lock.</summary>
-    internal int Helpers { get; set; }
+    private int _helpers;
+
+    /// <summary>
+    /// Workers inside <see cref="Help"/>; changed only under the <see cref="RowWorkers"/> lock, read without it by a
+    /// spinning caller.
+    /// </summary>
+    internal int Helpers
+    {
+        get => Volatile.Read(ref _helpers);
+        set => Volatile.Write(ref _helpers, value);
+    }
 
     internal bool HasWork => Volatile.Read(ref _next) < _chunks;
 
