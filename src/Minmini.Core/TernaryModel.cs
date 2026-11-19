@@ -227,7 +227,8 @@ public sealed class TernaryModel : IDisposable, IAsyncDisposable
     /// <summary>
     /// Releases the model: new generations throw <see cref="ObjectDisposedException"/>, and the model no longer holds
     /// its weights, so their memory is freed once generations already running have finished with them, even if the
-    /// model object itself is kept.
+    /// model object itself is kept. Generations already running are not stopped: each finishes its reply (at most its
+    /// token limit); cancel their tokens to stop them sooner.
     /// </summary>
     public void Dispose()
     {
