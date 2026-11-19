@@ -285,6 +285,52 @@ public sealed class KernelBenchmarkTests
         Assert.False(timing.MatchesScalar);
         Assert.Equal("off-by-one", timing.Kernel);
     }
+
+    // P3-R3d: the output head, timed like the ternary kernels and checked by its float bits.
+    [Fact]
+    public void The_head_shape_is_the_official_vocabulary_by_embedding() =>
+        Assert.Equal((128_256, 2560), (KernelBenchmark.HeadShape.Rows, KernelBenchmark.HeadShape.Inputs));
+
+    [Theory]
+    [InlineData(1)]
+    [InlineData(3)]
+    public void Every_head_kernel_matches_scalar_and_has_one_value_per_run(int threads)
+    {
+        var shape = new KernelBenchmark.Shape("head", 300, 100);
+        Assert.Equal("scalar", KernelBenchmark.HeadKernels()[^1]);
+        foreach (string kernel in KernelBenchmark.HeadKernels())
+        {
+            KernelBenchmark.Timing timing = KernelBenchmark.MeasureHead(kernel, shape, threads, warmup: 1, runs: 4, TimeSpan.FromMilliseconds(1), TestContext.Current.CancellationToken);
+            Assert.True(timing.MatchesScalar, kernel);
+            Assert.Equal(4, timing.Nanoseconds.Count);
+            Assert.All(timing.Nanoseconds, ns => Assert.True(ns > 0));
+            Assert.Equal(kernel, timing.Kernel);
+        }
+    }
+
+    // One sum's sign flipped: always different bits, even when the sum is 0 and -0 equals it as a float.
+    private sealed class SignFlipHeadKernel : Minmini.Kernels.IHalfMatrixKernel
+    {
+        private readonly Minmini.Kernels.ScalarHalfMatrixKernel _scalar = new();
+
+        public string Name => "sign-flip";
+
+        public void MultiplyRows(ReadOnlySpan<Half> rows, ReadOnlySpan<float> x, Span<float> output)
+        {
+            _scalar.MultiplyRows(rows, x, output);
+            output[^1] = -output[^1];
+        }
+    }
+
+    [Theory]
+    [InlineData(1)]
+    [InlineData(3)]
+    public void A_head_kernel_that_differs_from_scalar_is_reported(int threads)
+    {
+        KernelBenchmark.Timing timing = KernelBenchmark.MeasureHead(new SignFlipHeadKernel(), new KernelBenchmark.Shape("head", 300, 100), threads, warmup: 0, runs: 1, TimeSpan.FromMilliseconds(1), TestContext.Current.CancellationToken);
+        Assert.False(timing.MatchesScalar);
+        Assert.Equal("sign-flip", timing.Kernel);
+    }
 }
 
 /// <summary>

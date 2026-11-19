@@ -258,7 +258,8 @@ internal sealed class CommandLine(Func<ModelSource, ModelOptions, CancellationTo
         return Success;
     }
 
-    // ADR-003 kernel speed: each kernel this CPU runs, on the official model's four shapes, at each thread count
+    // ADR-003 kernel speed: each kernel this CPU runs, on the official model's four shapes, then each head kernel on
+    // the output head, at each thread count
     // (default 1 and all logical processors). Runs on a dedicated thread: it is CPU-bound for many seconds.
     private async Task<int> KernelBenchAsync(Arguments arguments, IReadOnlyList<string> args, CancellationToken cancellationToken)
     {
@@ -291,6 +292,14 @@ internal sealed class CommandLine(Func<ModelSource, ModelOptions, CancellationTo
                     }
                 }
 
+                foreach (string kernel in KernelBenchmark.HeadKernels())
+                {
+                    foreach (int threads in threadCounts)
+                    {
+                        all.Add(KernelBenchmark.MeasureHead(kernel, KernelBenchmark.HeadShape, threads, warmup, runs, KernelRunLength, cancellationToken));
+                    }
+                }
+
                 return all;
             },
             cancellationToken,
@@ -318,8 +327,8 @@ internal sealed class CommandLine(Func<ModelSource, ModelOptions, CancellationTo
         Line($"machine      {RuntimeInformation.ProcessArchitecture}, {RuntimeInformation.OSDescription}, {Environment.ProcessorCount} logical processors, {RuntimeInformation.FrameworkDescription}");
         Line($"cpu features {KernelBenchmark.Features}");
         Line($"command      minmini {string.Join(' ', args)}");
-        Line($"method       ns per matrix-vector product; synthetic ternary weights and int8 activations (fixed seed) in the official model's shapes; rows split across threads as in generation");
-        Line($"runs         {runs} measured of about {KernelRunLength.TotalMilliseconds:0} ms each, {warmup} warm-up discarded; output checked equal to the scalar kernel on one thread");
+        Line($"method       ns per matrix-vector product; synthetic ternary weights and int8 activations (fixed seed) in the official model's shapes, and the output head on synthetic halves and float activations; rows split across threads as in generation");
+        Line($"runs         {runs} measured of about {KernelRunLength.TotalMilliseconds:0} ms each, {warmup} warm-up discarded; output checked equal to the scalar kernel on one thread (head: same float bits)");
         Line($"{"kernel",-10}{"shape",-11}{"rows x inputs",15}{"threads",8}{"median ns",13}{"min",13}{"max",13}{"spread",8}{"weights/ns",12}");
         foreach (KernelBenchmark.Timing t in timings)
         {
@@ -534,7 +543,8 @@ internal sealed class CommandLine(Func<ModelSource, ModelOptions, CancellationTo
                   --threads <n,...>   thread counts to compare, one report each (default: one per logical processor;
                                       with --kernels: 1 and one per logical processor)
                   --kernels           time each kernel alone (ns per matrix-vector product) on the official
-                                      model's shapes instead of generation; needs no model
+                                      model's shapes and its output head instead of generation; needs
+                                      no model
                   --context <n>, --cache <folder>   as for run
 
             """,

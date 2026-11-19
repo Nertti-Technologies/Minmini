@@ -216,6 +216,13 @@ public sealed class CommandLineTests : IDisposable
             Assert.Matches($@"scalar\s+\S.*{shape}\s+2\s+\d+", report);
         }
 
+        // P3-R3d: the output head too, under every head kernel this runtime runs.
+        foreach (string kernel in KernelBenchmark.HeadKernels())
+        {
+            Assert.Matches($@"{kernel}\s+head\s+128256 x 2560\s+1\s+\d+", report);
+            Assert.Matches($@"{kernel}\s+head\s+128256 x 2560\s+2\s+\d+", report);
+        }
+
         Assert.DoesNotContain("OUTPUT DIFFERS", report, StringComparison.Ordinal);
         Assert.Contains("not a publishable result", report, StringComparison.Ordinal);
     }

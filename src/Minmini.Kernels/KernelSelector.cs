@@ -27,8 +27,13 @@ internal static class KernelSelector
     /// The output-head kernel (decision 51): 128-bit vectors where the runtime accelerates them (every ARM64 and x86-64
     /// CPU unless switched off with its knobs), otherwise scalar. Both give the same bits, so only speed differs.
     /// </summary>
-    public static IHalfMatrixKernel SelectHead() =>
-        System.Runtime.Intrinsics.Vector128.IsHardwareAccelerated ? new VectorHalfMatrixKernel() : new ScalarHalfMatrixKernel();
+    public static IHalfMatrixKernel SelectHead() => HeadCandidates()[0];
+
+    /// <summary>Every head kernel this runtime can run, fastest first; scalar last. For the kernel benchmark.</summary>
+    internal static IReadOnlyList<IHalfMatrixKernel> HeadCandidates() =>
+        System.Runtime.Intrinsics.Vector128.IsHardwareAccelerated
+            ? [new VectorHalfMatrixKernel(), new ScalarHalfMatrixKernel()]
+            : [new ScalarHalfMatrixKernel()];
 
     /// <summary>The kernel for this CPU, detected once per call; call it once per model load.</summary>
     public static ITernaryKernel Select() => Select(CpuFeatures.Detect(), Candidates);

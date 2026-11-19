@@ -6,8 +6,9 @@ namespace Minmini;
 /// <summary>
 /// Kernel speed for <c>minmini bench --kernels</c> (ADR-003: nanoseconds per matrix-vector product, per kernel, in
 /// isolation; P3-T06). Synthetic ternary weights and int8 activations from a fixed seed, in the official model's
-/// matrix shapes, split across threads exactly as generation splits them. Every timed setup must produce the same
-/// integers as the scalar kernel on one thread, or it is reported as not matching. Reached by the CLI through the
+/// matrix shapes, split across threads exactly as generation splits them; and the output head on synthetic halves
+/// (P3-R3d). Every timed setup must produce the same integers, or for the head the same float bits, as the scalar
+/// kernel on one thread, or it is reported as not matching. Reached by the CLI through the
 /// coupling note in Minmini.Core.csproj.
 /// </summary>
 internal static class KernelBenchmark
@@ -48,16 +49,48 @@ internal static class KernelBenchmark
     {
         ArgumentNullException.ThrowIfNull(chosen);
         ArgumentNullException.ThrowIfNull(shape);
-        string kernel = chosen.Name;
         (byte[] packed, sbyte[] activations) = Data(shape);
         int[] expected = new int[shape.Rows];
         new ScalarTernaryKernel().MultiplyRows(packed, activations, expected);
 
         int[] output = new int[shape.Rows];
         var job = new ProductJob(chosen, packed, activations, output, shape.Inputs / 4);
+        return Time(chosen.Name, shape, job, () => output.AsSpan().SequenceEqual(expected), threads, warmup, runs, runLength, cancellationToken);
+    }
+
+    /// <summary>
+    /// The output head of the official model (P3-R3d): the tied embedding, 128,256 vocabulary rows of 2,560 halves
+    /// (656 MB), times float activations; from the published model configuration.
+    /// </summary>
+    public static Shape HeadShape { get; } = new("head", 128_256, 2560);
+
+    /// <summary>Names of the head kernels this runtime can run, fastest first (decision 51).</summary>
+    public static IReadOnlyList<string> HeadKernels() => [.. SupportedHeads().Select(k => k.Name)];
+
+    /// <summary>Times one head kernel, as <see cref="Measure(string, Shape, int, int, int, TimeSpan, CancellationToken)"/> does a ternary one.</summary>
+    public static Timing MeasureHead(string kernel, Shape shape, int threads, int warmup, int runs, TimeSpan runLength, CancellationToken cancellationToken) =>
+        MeasureHead(SupportedHeads().First(k => k.Name == kernel), shape, threads, warmup, runs, runLength, cancellationToken);
+
+    /// <summary>As above, for a given head kernel instance. Equal means the same float bits as scalar on one thread.</summary>
+    internal static Timing MeasureHead(IHalfMatrixKernel chosen, Shape shape, int threads, int warmup, int runs, TimeSpan runLength, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(chosen);
+        ArgumentNullException.ThrowIfNull(shape);
+        (Half[] rows, float[] x) = HeadData(shape);
+        float[] expected = new float[shape.Rows];
+        new ScalarHalfMatrixKernel().MultiplyRows(rows, x, expected);
+
+        float[] output = new float[shape.Rows];
+        var job = new HeadJob(chosen, rows, x, output);
+        return Time(chosen.Name, shape, job, () => SameBits(output, expected), threads, warmup, runs, runLength, cancellationToken);
+    }
+
+    // Runs the job once to check it, calibrates the products per run, then times warm-up and measured runs.
+    private static Timing Time(string kernel, Shape shape, RowJob job, Func<bool> matchesScalar, int threads, int warmup, int runs, TimeSpan runLength, CancellationToken cancellationToken)
+    {
         using var workers = new RowWorkers(threads);
         workers.Run(job, shape.Rows);
-        bool matches = output.AsSpan().SequenceEqual(expected);
+        bool matches = matchesScalar();
 
         // Products per run: grown until one batch takes at least the run length, then 10% more, so measured runs
         // are about the run length even when one product times unevenly (P3 code review C-1).
@@ -98,7 +131,7 @@ internal static class KernelBenchmark
             }
         }
 
-        matches &= output.AsSpan().SequenceEqual(expected);
+        matches &= matchesScalar();
         return new Timing(kernel, shape, threads, nanoseconds, matches);
     }
 
@@ -109,6 +142,34 @@ internal static class KernelBenchmark
     {
         CpuFeatures features = CpuFeatures.Detect();
         return KernelSelector.Candidates.Where(c => c.Supports(features));
+    }
+
+    private static IReadOnlyList<IHalfMatrixKernel> SupportedHeads() => KernelSelector.HeadCandidates();
+
+    // Float sums compared by their bits, so a kernel giving -0 for +0 does not pass.
+    private static bool SameBits(float[] output, float[] expected) =>
+        System.Runtime.InteropServices.MemoryMarshal.Cast<float, int>(output).SequenceEqual(System.Runtime.InteropServices.MemoryMarshal.Cast<float, int>(expected));
+
+    // Fixed-seed halves below 1 in size with either sign, subnormals included (exponent bits at most 14 of 31, so
+    // never infinite or NaN; the official embedding's values are of this size), and activations in [-8, 8).
+    private static (Half[] Rows, float[] X) HeadData(Shape shape)
+    {
+        var random = new Random(20261119);
+        var rows = new Half[(long)shape.Rows * shape.Inputs];
+        Span<ushort> bits = System.Runtime.InteropServices.MemoryMarshal.Cast<Half, ushort>(rows.AsSpan());
+        random.NextBytes(System.Runtime.InteropServices.MemoryMarshal.AsBytes(bits));
+        for (int i = 0; i < bits.Length; i++)
+        {
+            bits[i] &= 0xBBFF;
+        }
+
+        float[] x = new float[shape.Inputs];
+        for (int i = 0; i < x.Length; i++)
+        {
+            x[i] = (random.NextSingle() * 16) - 8;
+        }
+
+        return (rows, x);
     }
 
     // Fixed-seed weights with every 2-bit code 0, 1 or 2 (-1, 0, +1), and activations over the full int8 range the
@@ -135,5 +196,12 @@ internal static class KernelBenchmark
     {
         protected override void Run(int start, int end) =>
             kernel.MultiplyRows(packed.AsSpan(start * rowBytes, (end - start) * rowBytes), activations, output.AsSpan(start, end - start));
+    }
+
+    // As generation's logits job: rows split across threads, each row computed whole by one thread.
+    private sealed class HeadJob(IHalfMatrixKernel kernel, Half[] rows, float[] x, float[] output) : RowJob
+    {
+        protected override void Run(int start, int end) =>
+            kernel.MultiplyRows(rows.AsSpan(checked(start * x.Length), checked((end - start) * x.Length)), x, output.AsSpan(start, end - start));
     }
 }
