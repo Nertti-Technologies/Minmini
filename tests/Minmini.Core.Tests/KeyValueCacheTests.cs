@@ -111,4 +111,31 @@ public sealed class KeyValueCacheTests
     [Fact]
     public void Size_beyond_one_array_is_rejected() =>
         Assert.Throws<ArgumentOutOfRangeException>(() => new KeyValueCache(1, 1 << 20, 1 << 12));
+
+    // Decision 52: a batch reserves several positions, writes each at its offset and commits them together.
+    [Fact]
+    public void A_batch_is_reserved_written_and_committed_together()
+    {
+        var cache = new KeyValueCache(blockCount: 1, width: 2, maxLength: 8, initialCapacity: 2);
+        cache.Reserve(3);
+        Assert.Equal(4, cache.Capacity);
+        for (int t = 0; t < 3; t++)
+        {
+            cache.Write(0, t, [t, t], [-t, -t]);
+        }
+
+        Assert.Equal(0, cache.Length);
+        Assert.Equal(3 * 2, cache.Keys(0).Length);
+        Assert.Throws<ArgumentOutOfRangeException>(() => cache.Write(0, 3, [0, 0], [0, 0]));
+        cache.Commit();
+        Assert.Equal(3, cache.Length);
+        Assert.Equal([(Half)0, (Half)0, (Half)1, (Half)1, (Half)2, (Half)2], cache.Keys(0).ToArray());
+
+        // Grows as far as the batch needs, at most to the maximum; a batch past it is refused and changes nothing.
+        cache.Reserve(5);
+        Assert.Equal(8, cache.Capacity);
+        cache.Rewind(3);
+        Assert.Throws<InvalidOperationException>(() => cache.Reserve(6));
+        Assert.Equal(3, cache.Length);
+    }
 }

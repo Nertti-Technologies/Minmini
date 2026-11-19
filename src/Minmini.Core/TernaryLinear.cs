@@ -69,4 +69,30 @@ internal sealed class TernaryLinear
             output[r] = ActivationQuantizer.Rescale(dots[r], activationScale, _scale);
         }
     }
+
+    /// <summary>
+    /// Rows <paramref name="start"/> to <paramref name="end"/> for <paramref name="tokens"/> tokens at once (decision
+    /// 52): <paramref name="quantized"/> holds each token's input back to back, <paramref name="output"/> receives each
+    /// token's output back to back. Every value is computed as <see cref="ApplyRows"/> computes it for that token alone;
+    /// one token takes exactly that path. <paramref name="dots"/> needs <see cref="Outputs"/> times tokens values.
+    /// </summary>
+    public void ApplyRowsBatch(ITernaryKernel kernel, ReadOnlySpan<sbyte> quantized, ReadOnlySpan<float> activationScales, int tokens, int start, int end, Span<float> output, Span<int> dots)
+    {
+        if (tokens == 1)
+        {
+            ApplyRows(kernel, quantized[..Inputs], activationScales[0], start, end, output[..Outputs], dots);
+            return;
+        }
+
+        int rowBytes = Inputs / 4;
+        Span<int> d = dots[(start * tokens)..(end * tokens)];
+        kernel.MultiplyRowsBatch(Packed.Slice(start * rowBytes, (end - start) * rowBytes), quantized[..(tokens * Inputs)], tokens, d);
+        for (int r = start; r < end; r++)
+        {
+            for (int t = 0; t < tokens; t++)
+            {
+                output[(t * Outputs) + r] = ActivationQuantizer.Rescale(d[((r - start) * tokens) + t], activationScales[t], _scale);
+            }
+        }
+    }
 }

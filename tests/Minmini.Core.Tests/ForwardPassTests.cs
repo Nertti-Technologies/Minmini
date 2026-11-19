@@ -240,6 +240,105 @@ public sealed class ForwardPassTests
         }));
     }
 
+    // Decision 52: a prompt advanced in batches leaves exactly the state of advancing it one token at a time; checked
+    // by the logits of the last prompt token and of three tokens after it, bit for bit, on the scalar kernel and on
+    // this CPU's kernel, on one and on several threads. 37 prompt tokens leave partial batches at every size.
+    private static readonly BitNetWeights s_longer = Load(GgufBuilder.TinyBitNet(blocks: 2, contextLength: 64));
+
+    public static TheoryData<int, string, int> BatchCases()
+    {
+        var cases = new TheoryData<int, string, int>();
+        foreach (int batch in new[] { 1, 2, 3, 5, ForwardPass.MaxBatch })
+        {
+            foreach (string kernel in new[] { "scalar", KernelSelector.Select().Name }.Distinct())
+            {
+                foreach (int threads in new[] { 1, 3 })
+                {
+                    cases.Add(batch, kernel, threads);
+                }
+            }
+        }
+
+        return cases;
+    }
+
+    [Theory]
+    [MemberData(nameof(BatchCases))]
+    public void Batched_prompts_leave_exactly_the_state_of_single_tokens(int batch, string kernelName, int threads)
+    {
+        ITernaryKernel kernel = KernelSelector.Candidates.Single(c => c.Name == kernelName).Create();
+        int[] prompt = [.. Enumerable.Range(0, 37).Select(i => (i * 5 + 3) % 8)];
+        int[] after = [4, 0, 6];
+
+        var single = new ForwardPass(s_longer, kernel);
+        foreach (int token in prompt[..^1])
+        {
+            single.Advance(token);
+        }
+
+        int[][] expected = [.. new[] { prompt[^1] }.Concat(after).Select(t => single.Next(t).ToArray().Select(BitConverter.SingleToInt32Bits).ToArray())];
+
+        using var workers = new RowWorkers(threads, minimumRows: 1);
+        var batched = new ForwardPass(s_longer, kernel, workers: workers);
+        for (int start = 0; start < prompt.Length - 1; start += batch)
+        {
+            batched.Advance(prompt.AsSpan(start, Math.Min(batch, prompt.Length - 1 - start)), TestContext.Current.CancellationToken);
+        }
+
+        Assert.Equal(prompt.Length - 1, batched.Position);
+        int[][] actual = [.. new[] { prompt[^1] }.Concat(after).Select(t => batched.Next(t).ToArray().Select(BitConverter.SingleToInt32Bits).ToArray())];
+        Assert.Equal(expected, actual);
+    }
+
+    [Fact]
+    public void A_failed_batch_leaves_the_cache_unchanged()
+    {
+        var pass = new ForwardPass(s_longer, new ScalarTernaryKernel(), contextLength: 6);
+        pass.Advance([1, 2], TestContext.Current.CancellationToken);
+        var fresh = new ForwardPass(s_longer, new ScalarTernaryKernel());
+        fresh.Advance([1, 2], TestContext.Current.CancellationToken);
+        float[] reference = fresh.Next(3).ToArray();
+
+        // A bad token anywhere in the batch, a batch past the context, an empty or oversized batch.
+        Assert.Throws<ArgumentOutOfRangeException>(() => pass.Advance([3, 8], TestContext.Current.CancellationToken));
+        Assert.Throws<InvalidOperationException>(() => pass.Advance([3, 4, 5, 6, 7], TestContext.Current.CancellationToken));
+        Assert.Throws<ArgumentOutOfRangeException>(() => pass.Advance([], TestContext.Current.CancellationToken));
+        Assert.Throws<ArgumentOutOfRangeException>(() => pass.Advance(new int[ForwardPass.MaxBatch + 1], TestContext.Current.CancellationToken));
+        Assert.Equal(2, pass.Position);
+        Assert.Equal(reference, pass.Next(3).ToArray());
+    }
+
+    // Cancellation is checked before each block of a batch: a cancelled batch stops and leaves the cache as it was.
+    [Fact]
+    public void A_cancelled_batch_leaves_the_cache_unchanged()
+    {
+        var pass = new ForwardPass(s_longer, new ScalarTernaryKernel());
+        pass.Advance([1, 2], TestContext.Current.CancellationToken);
+        using var cancelled = new CancellationTokenSource();
+        cancelled.Cancel();
+        Assert.Throws<OperationCanceledException>(() => pass.Advance([3, 4, 5], cancelled.Token));
+        Assert.Equal(2, pass.Position);
+
+        var fresh = new ForwardPass(s_longer, new ScalarTernaryKernel());
+        fresh.Advance([1, 2], TestContext.Current.CancellationToken);
+        Assert.Equal(fresh.Next(6).ToArray(), pass.Next(6).ToArray());
+    }
+
+    [Fact]
+    public void Steady_state_batches_allocate_nothing()
+    {
+        var pass = new ForwardPass(s_longer, new ScalarTernaryKernel(), initialCapacity: 64);
+        int[] batch = [.. Enumerable.Range(0, ForwardPass.MaxBatch).Select(i => i % 8)];
+        pass.Advance(batch, TestContext.Current.CancellationToken);
+        pass.Rewind(0);
+        Assert.Equal(0, WarmUp.QuietestBatch(() =>
+        {
+            pass.Advance(batch, CancellationToken.None);
+            pass.Next(3);
+            pass.Rewind(0);
+        }));
+    }
+
     private static int ArgMax(IReadOnlyList<float> values) => values.Select((v, i) => (v, i)).MaxBy(p => p.v).i;
 
     private static int ArgMax(IReadOnlyList<double> values) => values.Select((v, i) => (v, i)).MaxBy(p => p.v).i;

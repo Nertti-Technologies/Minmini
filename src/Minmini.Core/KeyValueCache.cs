@@ -3,8 +3,8 @@ namespace Minmini;
 /// <summary>
 /// Attention keys and values of earlier positions, per transformer block, in half precision as the reference keeps
 /// them. Storage grows by doubling up to <see cref="MaxLength"/>, so memory follows the tokens actually processed.
-/// A position is written block by block and counted only by <see cref="Commit"/>, so a token that fails part way
-/// leaves the cache as it was. <see cref="Rewind"/> drops later positions, so a conversation can reuse the prompt
+/// Positions are reserved (one, or a batch of several, decision 52), written block by block and counted only by
+/// <see cref="Commit"/>, so a token or batch that fails part way leaves the cache as it was. <see cref="Rewind"/> drops later positions, so a conversation can reuse the prompt
 /// prefix it shares with the previous turn. The order reserve, write, commit is enforced: writing or committing
 /// without a reservation throws. Reserving again before a commit reuses the same position, which is how
 /// the next token overwrites one that failed. Not thread-safe: one cache per sequence.
@@ -19,7 +19,7 @@ internal sealed class KeyValueCache
 
     private readonly Half[][] _keys;
     private readonly Half[][] _values;
-    private bool _reserved;
+    private int _reserved;
 
     /// <param name="blockCount">Transformer blocks.</param>
     /// <param name="width">Key (and value) values per position: head dimension times key/value heads.</param>
@@ -59,16 +59,27 @@ internal sealed class KeyValueCache
     public long AllocatedBytes => 2L * _keys.Length * Capacity * Width * sizeof(short);
 
     /// <summary>Makes room for the position after the last committed one; throws if the cache is full.</summary>
-    public void Reserve()
+    public void Reserve() => Reserve(1);
+
+    /// <summary>
+    /// Makes room for the <paramref name="count"/> positions after the last committed one; throws if they do not fit
+    /// in the context.
+    /// </summary>
+    public void Reserve(int count)
     {
-        if (Length >= MaxLength)
+        ArgumentOutOfRangeException.ThrowIfLessThan(count, 1);
+        if (Length > MaxLength - count)
         {
             throw new InvalidOperationException($"The sequence has reached the context length of {MaxLength} tokens.");
         }
 
-        if (Length >= Capacity)
+        if (Length + count > Capacity)
         {
-            Capacity = (int)Math.Min(2L * Capacity, MaxLength);
+            while (Length + count > Capacity)
+            {
+                Capacity = (int)Math.Min(2L * Capacity, MaxLength);
+            }
+
             for (int b = 0; b < _keys.Length; b++)
             {
                 Array.Resize(ref _keys[b], Capacity * Width);
@@ -76,11 +87,14 @@ internal sealed class KeyValueCache
             }
         }
 
-        _reserved = true;
+        _reserved = count;
     }
 
-    /// <summary>Writes one block's key and value for the reserved position, rounding to half precision.</summary>
-    public void Write(int block, ReadOnlySpan<float> key, ReadOnlySpan<float> value)
+    /// <summary>Writes one block's key and value for the first reserved position, rounding to half precision.</summary>
+    public void Write(int block, ReadOnlySpan<float> key, ReadOnlySpan<float> value) => Write(block, 0, key, value);
+
+    /// <summary>Writes one block's key and value for reserved position <paramref name="offset"/> of the batch.</summary>
+    public void Write(int block, int offset, ReadOnlySpan<float> key, ReadOnlySpan<float> value)
     {
         if (key.Length != Width || value.Length != Width)
         {
@@ -88,8 +102,10 @@ internal sealed class KeyValueCache
         }
 
         ThrowIfNotReserved();
-        Span<Half> keys = _keys[block].AsSpan(Length * Width, Width);
-        Span<Half> values = _values[block].AsSpan(Length * Width, Width);
+        ArgumentOutOfRangeException.ThrowIfNegative(offset);
+        ArgumentOutOfRangeException.ThrowIfGreaterThanOrEqual(offset, _reserved);
+        Span<Half> keys = _keys[block].AsSpan((Length + offset) * Width, Width);
+        Span<Half> values = _values[block].AsSpan((Length + offset) * Width, Width);
         for (int i = 0; i < Width; i++)
         {
             keys[i] = (Half)key[i];
@@ -97,18 +113,18 @@ internal sealed class KeyValueCache
         }
     }
 
-    /// <summary>Keys of the committed positions and the reserved one if any, [position, width].</summary>
+    /// <summary>Keys of the committed positions and the reserved ones if any, [position, width].</summary>
     public ReadOnlySpan<Half> Keys(int block) => _keys[block].AsSpan(0, Held * Width);
 
-    /// <summary>Values of the committed positions and the reserved one if any, [position, width].</summary>
+    /// <summary>Values of the committed positions and the reserved ones if any, [position, width].</summary>
     public ReadOnlySpan<Half> Values(int block) => _values[block].AsSpan(0, Held * Width);
 
-    /// <summary>Counts the reserved position, once every block has written it.</summary>
+    /// <summary>Counts the reserved positions, once every block has written them.</summary>
     public void Commit()
     {
         ThrowIfNotReserved();
-        _reserved = false;
-        Length++;
+        Length += _reserved;
+        _reserved = 0;
     }
 
     /// <summary>Drops positions from <paramref name="length"/> on. Storage is kept for reuse.</summary>
@@ -117,14 +133,14 @@ internal sealed class KeyValueCache
         ArgumentOutOfRangeException.ThrowIfNegative(length);
         ArgumentOutOfRangeException.ThrowIfGreaterThan(length, Length);
         Length = length;
-        _reserved = false;
+        _reserved = 0;
     }
 
-    private int Held => _reserved ? Length + 1 : Length;
+    private int Held => Length + _reserved;
 
     private void ThrowIfNotReserved()
     {
-        if (!_reserved)
+        if (_reserved == 0)
         {
             throw new InvalidOperationException("Reserve the position before writing or committing it.");
         }

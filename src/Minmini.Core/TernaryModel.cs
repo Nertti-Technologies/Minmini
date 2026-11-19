@@ -279,23 +279,27 @@ public sealed class TernaryModel : IDisposable, IAsyncDisposable
             // (P2-R3c). Replied tokens are never control tokens, because any control token ends the reply.
             var history = new List<int>((int)Math.Min(_contextTokens, (long)prompt.Count + maxTokens));
 
-            // Only the last prompt position needs logits; the others skip the output head (P2-R3e). The logits are
-            // the pass's own buffer, read by the sampler before the next token overwrites it, so nothing is copied
-            // per token (P3-T07). The chat format always yields at least the begin-of-text token.
-            ReadOnlySpan<float> logits = default;
-            for (int i = 0; i < prompt.Count; i++)
+            // Only the last prompt position needs logits; the others skip the output head (P2-R3e) and go through in
+            // batches, each weight row read once per batch (decision 52). The logits are the pass's own buffer, read by
+            // the sampler before the next token overwrites it, so nothing is copied per token (P3-T07). The chat
+            // format always yields at least the begin-of-text token.
+            int[] batch = new int[ForwardPass.MaxBatch];
+            for (int start = 0; start < prompt.Count - 1; start += batch.Length)
             {
                 cancellationToken.ThrowIfCancellationRequested();
-                int token = prompt[i];
-                if (i < prompt.Count - 1)
+                int count = Math.Min(batch.Length, prompt.Count - 1 - start);
+                for (int i = 0; i < count; i++)
                 {
-                    pass.Advance(token);
-                }
-                else
-                {
-                    logits = pass.Next(token);
+                    batch[i] = prompt[start + i];
                 }
 
+                pass.Advance(batch.AsSpan(0, count), cancellationToken);
+            }
+
+            cancellationToken.ThrowIfCancellationRequested();
+            ReadOnlySpan<float> logits = pass.Next(prompt[prompt.Count - 1]);
+            foreach (int token in prompt)
+            {
                 if (!_chat.EndsReply(token))
                 {
                     history.Add(token);
