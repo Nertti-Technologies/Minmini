@@ -29,21 +29,10 @@ internal static class TransformerMath
     }
 
     /// <summary>
-    /// Rotary positions, NeoX variant: element i pairs with element i + dimensions / 2. The angle starts at the
-    /// position and is multiplied by base^(-2 / dimensions) once per pair, in float, as the reference does, rather than
-    /// computed with a power per pair.
-    /// </summary>
-    public static void RopeNeox(Span<float> head, int position, int dimensions, float frequencyBase)
-    {
-        Span<float> cos = stackalloc float[dimensions / 2];
-        Span<float> sin = stackalloc float[dimensions / 2];
-        RopeAngles(position, dimensions, frequencyBase, cos, sin);
-        RopeNeox(head, cos, sin);
-    }
-
-    /// <summary>
-    /// The cosines and sines <see cref="RopeNeox(Span{float}, int, int, float)"/> uses for one position, by the same
-    /// float operations in the same order, so applying them gives the same bits. They depend only on the position, so
+    /// Rotary positions, NeoX variant: the cosines and sines for one position, applied by
+    /// <see cref="RopeNeox(Span{float}, ReadOnlySpan{float}, ReadOnlySpan{float})"/> with element i paired with element
+    /// i + dimensions / 2. The angle starts at the position and is multiplied by base^(-2 / dimensions) once per pair, in
+    /// float, as the reference does, rather than computed with a power per pair. They depend only on the position, so
     /// the forward pass computes them once per token rather than once per head and block (P1-R3f).
     /// </summary>
     public static void RopeAngles(int position, int dimensions, float frequencyBase, Span<float> cos, Span<float> sin)

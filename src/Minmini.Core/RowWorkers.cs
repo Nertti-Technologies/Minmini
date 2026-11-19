@@ -34,6 +34,7 @@ internal sealed class RowWorkers : IDisposable
     private readonly List<RowJob> _jobs = new(8);
     private readonly int _minimumRows;
     private readonly TimeSpan _idleTimeout;
+    private readonly Func<ThreadStart, Thread> _createThread;
 
     // Guarded by _jobs.
     private int _workers;
@@ -42,8 +43,10 @@ internal sealed class RowWorkers : IDisposable
     /// <param name="threads">Threads in all, counting the caller; 1 runs everything on the caller.</param>
     /// <param name="minimumRows">Fewest rows per chunk; tests lower it so small models are split too.</param>
     /// <param name="idleTimeout">How long a worker waits for work before it ends; null means <see cref="DefaultIdleTimeout"/>.</param>
-    public RowWorkers(int threads, int minimumRows = DefaultMinimumRows, TimeSpan? idleTimeout = null)
+    /// <param name="createThread">Creates a worker thread; tests pass one that fails, as the operating system can.</param>
+    public RowWorkers(int threads, int minimumRows = DefaultMinimumRows, TimeSpan? idleTimeout = null, Func<ThreadStart, Thread>? createThread = null)
     {
+        _createThread = createThread ?? (start => new Thread(start));
         ArgumentOutOfRangeException.ThrowIfLessThan(threads, 1);
         ArgumentOutOfRangeException.ThrowIfLessThan(minimumRows, 1);
         Threads = threads;
@@ -83,13 +86,32 @@ internal sealed class RowWorkers : IDisposable
                 Monitor.PulseAll(_jobs);
 
                 // Workers that ended while idle are started again. Allocates only then, never in steady use.
-                while (!_stopping && _workers < Threads - 1)
+                try
                 {
-                    // UnsafeStart: a worker serves every caller, so it must not carry the AsyncLocal values of the one
-                    // that happened to start it (P3-R1 m2). Counted once started, so a failed start leaves the count
-                    // true.
-                    new Thread(Work) { IsBackground = true, Name = "Minmini worker" }.UnsafeStart();
-                    _workers++;
+                    while (!_stopping && _workers < Threads - 1)
+                    {
+                        // UnsafeStart: a worker serves every caller, so it must not carry the AsyncLocal values of the
+                        // one that happened to start it (P3-R1 m2). Counted once started, so a failed start leaves the
+                        // count true.
+                        Thread worker = _createThread(Work);
+                        worker.IsBackground = true;
+                        worker.Name = "Minmini worker";
+                        worker.UnsafeStart();
+                        _workers++;
+                    }
+                }
+                catch
+                {
+                    // The operating system refused a thread (a process or container limit). Take the job back before
+                    // the error reaches the caller, so the list does not keep the failed generation's state alive
+                    // (P3 security review S-1); workers already started may be in it, so wait them out.
+                    _jobs.Remove(job);
+                    while (job.Helpers > 0)
+                    {
+                        Monitor.Wait(_jobs);
+                    }
+
+                    throw;
                 }
             }
         }

@@ -196,6 +196,45 @@ public sealed class RowWorkersTests
     }
 }
 
+/// <summary>P3 security review S-1: a refused worker thread does not leave the job in the shared list.</summary>
+public sealed class RowWorkersThreadFailureTests
+{
+    private sealed class CountingJob : RowJob
+    {
+        public int Rows;
+
+        protected override void Run(int start, int end) => Interlocked.Add(ref Rows, end - start);
+    }
+
+    [Fact]
+    public void A_refused_thread_fails_the_product_and_releases_the_job()
+    {
+        int created = 0;
+        using var workers = new RowWorkers(4, minimumRows: 1, createThread: start =>
+            ++created == 2 ? throw new InvalidOperationException("thread refused") : new Thread(start));
+        WeakReference weak = RunUntilRefused(workers);
+
+        // The next product starts the missing workers and completes normally.
+        var next = new CountingJob();
+        workers.Run(next, 100);
+        Assert.Equal(100, next.Rows);
+
+        GC.Collect();
+        GC.WaitForPendingFinalizers();
+        GC.Collect();
+        Assert.False(weak.IsAlive, "The failed job is still referenced by the workers.");
+    }
+
+    // Separate and not inlined, so no local of the test keeps the failed job alive.
+    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
+    private static WeakReference RunUntilRefused(RowWorkers workers)
+    {
+        var job = new CountingJob();
+        Assert.Throws<InvalidOperationException>(() => workers.Run(job, 100));
+        return new WeakReference(job);
+    }
+}
+
 /// <summary>P3-T06: the kernel benchmark checks what it times.</summary>
 public sealed class KernelBenchmarkTests
 {
