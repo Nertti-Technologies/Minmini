@@ -67,22 +67,35 @@ internal static class KernelBenchmark
     /// <summary>Names of the head kernels this runtime can run, fastest first (decision 51).</summary>
     public static IReadOnlyList<string> HeadKernels() => [.. SupportedHeads().Select(k => k.Name)];
 
-    /// <summary>Times one head kernel, as <see cref="Measure(string, Shape, int, int, int, TimeSpan, CancellationToken)"/> does a ternary one.</summary>
-    public static Timing MeasureHead(string kernel, Shape shape, int threads, int warmup, int runs, TimeSpan runLength, CancellationToken cancellationToken) =>
-        MeasureHead(SupportedHeads().First(k => k.Name == kernel), shape, threads, warmup, runs, runLength, cancellationToken);
+    /// <summary>Synthetic head inputs and the scalar kernel's result on them, built once by <see cref="PrepareHead"/>
+    /// and shared by every head measurement (P3 top-up review 3, finding 1).</summary>
+    public sealed record HeadInputs(Shape Shape, Half[] Rows, float[] X, float[] Expected);
 
-    /// <summary>As above, for a given head kernel instance. Equal means the same float bits as scalar on one thread.</summary>
-    internal static Timing MeasureHead(IHalfMatrixKernel chosen, Shape shape, int threads, int warmup, int runs, TimeSpan runLength, CancellationToken cancellationToken)
+    /// <summary>
+    /// Builds the head inputs for a shape. For <see cref="HeadShape"/> this holds 656 MB of rows plus 1 MB of results;
+    /// worst case, the shape's rows x inputs halves of memory and one scalar product of time.
+    /// </summary>
+    public static HeadInputs PrepareHead(Shape shape)
     {
-        ArgumentNullException.ThrowIfNull(chosen);
         ArgumentNullException.ThrowIfNull(shape);
         (Half[] rows, float[] x) = HeadData(shape);
         float[] expected = new float[shape.Rows];
         new ScalarHalfMatrixKernel().MultiplyRows(rows, x, expected);
+        return new HeadInputs(shape, rows, x, expected);
+    }
 
-        float[] output = new float[shape.Rows];
-        var job = new HeadJob(chosen, rows, x, output);
-        return Time(chosen.Name, shape, job, () => SameBits(output, expected), threads, warmup, runs, runLength, cancellationToken);
+    /// <summary>Times one head kernel, as <see cref="Measure(string, Shape, int, int, int, TimeSpan, CancellationToken)"/> does a ternary one.</summary>
+    public static Timing MeasureHead(string kernel, HeadInputs inputs, int threads, int warmup, int runs, TimeSpan runLength, CancellationToken cancellationToken) =>
+        MeasureHead(SupportedHeads().First(k => k.Name == kernel), inputs, threads, warmup, runs, runLength, cancellationToken);
+
+    /// <summary>As above, for a given head kernel instance. Equal means the same float bits as scalar on one thread.</summary>
+    internal static Timing MeasureHead(IHalfMatrixKernel chosen, HeadInputs inputs, int threads, int warmup, int runs, TimeSpan runLength, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(chosen);
+        ArgumentNullException.ThrowIfNull(inputs);
+        float[] output = new float[inputs.Shape.Rows];
+        var job = new HeadJob(chosen, inputs.Rows, inputs.X, output);
+        return Time(chosen.Name, inputs.Shape, job, () => SameBits(output, inputs.Expected), threads, warmup, runs, runLength, cancellationToken);
     }
 
     // Runs the job once to check it, calibrates the products per run, then times warm-up and measured runs.
@@ -150,8 +163,9 @@ internal static class KernelBenchmark
     private static bool SameBits(float[] output, float[] expected) =>
         System.Runtime.InteropServices.MemoryMarshal.Cast<float, int>(output).SequenceEqual(System.Runtime.InteropServices.MemoryMarshal.Cast<float, int>(expected));
 
-    // Fixed-seed halves below 1 in size with either sign, subnormals included (exponent bits at most 14 of 31, so
-    // never infinite or NaN; the official embedding's values are of this size), and activations in [-8, 8).
+    // Fixed-seed halves below 1 in size with either sign, subnormals included (biased exponent 0 to 14 of 31, every
+    // value in that range, so never infinite or NaN; the official embedding's values are of this size), and
+    // activations in [-8, 8).
     private static (Half[] Rows, float[] X) HeadData(Shape shape)
     {
         var random = new Random(20261119);
@@ -160,7 +174,12 @@ internal static class KernelBenchmark
         random.NextBytes(System.Runtime.InteropServices.MemoryMarshal.AsBytes(bits));
         for (int i = 0; i < bits.Length; i++)
         {
-            bits[i] &= 0xBBFF;
+            // Clear the top exponent bit (0 to 15), then turn 15 (values from 1 to 2) into 14.
+            bits[i] &= 0xBFFF;
+            if ((bits[i] & 0x3C00) == 0x3C00)
+            {
+                bits[i] &= 0xFBFF;
+            }
         }
 
         float[] x = new float[shape.Inputs];

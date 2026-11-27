@@ -20,8 +20,9 @@ public sealed class BatchTernaryKernelTests
         {
             foreach ((int length, int rows) in new[] { (128, 1), (640, 7), (2560, 5), (1152, 13) })
             {
-                // 1 to 9 tokens: whole tiles, partial tiles and one token; 65 passes the AVX2 stack limit.
-                foreach (int tokens in new[] { 1, 2, 3, 4, 5, 8, 9, 65 })
+                // 1 to 9 tokens: whole tiles, partial tiles and one token; 16 is the forward pass's batch size
+                // (ForwardPass.MaxBatch); 65 passes the AVX2 stack limit.
+                foreach (int tokens in new[] { 1, 2, 3, 4, 5, 8, 9, 16, 65 })
                 {
                     cases.Add(kernel, length, rows, tokens);
                 }

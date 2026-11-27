@@ -299,16 +299,30 @@ public sealed class KernelBenchmarkTests
     [InlineData(3)]
     public void Every_head_kernel_matches_scalar_and_has_one_value_per_run(int threads)
     {
-        var shape = new KernelBenchmark.Shape("head", 300, 100);
+        // One set of inputs shared by every kernel, as the CLI does.
+        KernelBenchmark.HeadInputs inputs = KernelBenchmark.PrepareHead(new KernelBenchmark.Shape("head", 300, 100));
         Assert.Equal("scalar", KernelBenchmark.HeadKernels()[^1]);
         foreach (string kernel in KernelBenchmark.HeadKernels())
         {
-            KernelBenchmark.Timing timing = KernelBenchmark.MeasureHead(kernel, shape, threads, warmup: 1, runs: 4, TimeSpan.FromMilliseconds(1), TestContext.Current.CancellationToken);
+            KernelBenchmark.Timing timing = KernelBenchmark.MeasureHead(kernel, inputs, threads, warmup: 1, runs: 4, TimeSpan.FromMilliseconds(1), TestContext.Current.CancellationToken);
             Assert.True(timing.MatchesScalar, kernel);
             Assert.Equal(4, timing.Nanoseconds.Count);
             Assert.All(timing.Nanoseconds, ns => Assert.True(ns > 0));
             Assert.Equal(kernel, timing.Kernel);
         }
+    }
+
+    // The synthetic halves cover every biased exponent from 0 (subnormals) to 14, both signs, and nothing at 1 or above,
+    // so a conversion bug for any exponent the official embedding uses shows up as different bits.
+    [Fact]
+    public void Head_data_covers_every_exponent_below_one()
+    {
+        KernelBenchmark.HeadInputs inputs = KernelBenchmark.PrepareHead(new KernelBenchmark.Shape("head", 300, 100));
+        ushort[] bits = [.. inputs.Rows.Select(BitConverter.HalfToUInt16Bits)];
+        int[] exponents = [.. bits.Select(b => (b >> 10) & 0x1F).Distinct().Order()];
+        Assert.Equal(Enumerable.Range(0, 15), exponents);
+        Assert.Contains(bits, b => (b & 0x8000) != 0);
+        Assert.Contains(bits, b => (b & 0x8000) == 0);
     }
 
     // One sum's sign flipped: always different bits, even when the sum is 0 and -0 equals it as a float.
@@ -330,7 +344,7 @@ public sealed class KernelBenchmarkTests
     [InlineData(3)]
     public void A_head_kernel_that_differs_from_scalar_is_reported(int threads)
     {
-        KernelBenchmark.Timing timing = KernelBenchmark.MeasureHead(new SignFlipHeadKernel(), new KernelBenchmark.Shape("head", 300, 100), threads, warmup: 0, runs: 1, TimeSpan.FromMilliseconds(1), TestContext.Current.CancellationToken);
+        KernelBenchmark.Timing timing = KernelBenchmark.MeasureHead(new SignFlipHeadKernel(), KernelBenchmark.PrepareHead(new KernelBenchmark.Shape("head", 300, 100)), threads, warmup: 0, runs: 1, TimeSpan.FromMilliseconds(1), TestContext.Current.CancellationToken);
         Assert.False(timing.MatchesScalar);
         Assert.Equal("sign-flip", timing.Kernel);
     }

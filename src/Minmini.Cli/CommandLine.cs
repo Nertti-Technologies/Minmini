@@ -292,11 +292,13 @@ internal sealed class CommandLine(Func<ModelSource, ModelOptions, CancellationTo
                     }
                 }
 
+                // Built once for every head kernel and thread count: 656 MB for the official head.
+                KernelBenchmark.HeadInputs head = KernelBenchmark.PrepareHead(KernelBenchmark.HeadShape);
                 foreach (string kernel in KernelBenchmark.HeadKernels())
                 {
                     foreach (int threads in threadCounts)
                     {
-                        all.Add(KernelBenchmark.MeasureHead(kernel, KernelBenchmark.HeadShape, threads, warmup, runs, KernelRunLength, cancellationToken));
+                        all.Add(KernelBenchmark.MeasureHead(kernel, head, threads, warmup, runs, KernelRunLength, cancellationToken));
                     }
                 }
 
