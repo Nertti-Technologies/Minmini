@@ -432,6 +432,7 @@ internal sealed class CommandLine(Func<ModelSource, ModelOptions, CancellationTo
         Line($"minmini bench {Version()}");
         Line($"model        {model.Info.Name}, kernel {model.Info.Kernel}, {model.Info.Threads} threads");
         Line($"machine      {RuntimeInformation.ProcessArchitecture}, {RuntimeInformation.OSDescription}, {Environment.ProcessorCount} logical processors, {RuntimeInformation.FrameworkDescription}");
+        Line($"cpu features {KernelBenchmark.Features}");
         Line($"command      minmini {string.Join(' ', command)}{(defaultPrompt ? "  (default prompt)" : "")}");
         Line($"load         {load.TotalSeconds:0.00} s (one load)");
         Line($"runs         {runs.Count} measured, {warmup} warm-up discarded; greedy{(ignoreEnd ? ", end token ignored" : "")}; prompt {promptTokens} tokens; reply {runs[0].Reply.Tokens} tokens each");

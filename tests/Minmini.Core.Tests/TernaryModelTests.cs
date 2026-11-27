@@ -532,6 +532,19 @@ public sealed class TernaryModelTests : IDisposable
     public async Task Context_tokens_outside_the_model_range_is_mn4001(int contextTokens) =>
         Assert.Equal(GenerationErrorCodes.InvalidOptions, (await Assert.ThrowsAsync<GenerationException>(() => Load(new ModelOptions { ContextTokens = contextTokens }, TestContext.Current.CancellationToken))).Code);
 
+    // PB-T06 (P3 review n8): the file overload reports option errors through its task, as the hub overload does, so a
+    // caller that keeps the task and awaits it later sees the error there, not at the call.
+    [Fact]
+    public async Task Option_errors_arrive_through_the_task()
+    {
+        Task<TernaryModel> contextTask = Load(new ModelOptions { ContextTokens = 1 }, TestContext.Current.CancellationToken);
+        Task<TernaryModel> threadsTask = Load(new ModelOptions { Threads = Environment.ProcessorCount + 1 }, TestContext.Current.CancellationToken);
+        Assert.True(contextTask.IsFaulted);
+        Assert.True(threadsTask.IsFaulted);
+        Assert.Equal(GenerationErrorCodes.InvalidOptions, (await Assert.ThrowsAsync<GenerationException>(() => contextTask)).Code);
+        Assert.Equal(GenerationErrorCodes.InvalidOptions, (await Assert.ThrowsAsync<GenerationException>(() => threadsTask)).Code);
+    }
+
     [Fact]
     public async Task A_fault_after_tokens_were_delivered_reaches_the_caller_after_them()
     {

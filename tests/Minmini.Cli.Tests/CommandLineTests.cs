@@ -294,6 +294,7 @@ public sealed class CommandLineTests : IDisposable
         Assert.True(Regex.IsMatch(report, @"generation \(tok/s\)\s+[\d.]+\s+[\d.]+\s+[\d.]+\s+\d+%"), shown);
         Assert.Contains("first token (s)", report, StringComparison.Ordinal);
         Assert.Contains("peak memory (MB)", report, StringComparison.Ordinal);
+        Assert.Contains($"cpu features {KernelBenchmark.Features}", report, StringComparison.Ordinal);
         Assert.Contains("fewer than 10 measured runs", report, StringComparison.Ordinal);
         Assert.Contains("<prompt, 18 characters>", report, StringComparison.Ordinal);
         Assert.DoesNotContain("secret prompt text", report, StringComparison.Ordinal);

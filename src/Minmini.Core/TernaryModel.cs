@@ -174,7 +174,9 @@ public sealed class TernaryModel : IDisposable, IAsyncDisposable
     }
 
     // A kernel other than the scalar one comes only from tests, which pass one that fails on purpose.
-    internal static Task<TernaryModel> LoadAsync(string path, ModelOptions? options, ModelManifest manifest, CancellationToken cancellationToken, ITernaryKernel? kernel = null)
+    // Async, so a wrong argument or option is reported through the task, as the hub overload reports it (PB-T06,
+    // P3 review n8).
+    internal static async Task<TernaryModel> LoadAsync(string path, ModelOptions? options, ModelManifest manifest, CancellationToken cancellationToken, ITernaryKernel? kernel = null)
     {
         ArgumentException.ThrowIfNullOrEmpty(path);
         options ??= new ModelOptions();
@@ -185,7 +187,7 @@ public sealed class TernaryModel : IDisposable, IAsyncDisposable
 
         ValidateThreads(options);
 
-        return HandOverAsync(OnDedicatedThread(() => Load(path, options, manifest, kernel ?? KernelSelector.Select(), cancellationToken), cancellationToken), cancellationToken);
+        return await HandOverAsync(OnDedicatedThread(() => Load(path, options, manifest, kernel ?? KernelSelector.Select(), cancellationToken), cancellationToken), cancellationToken).ConfigureAwait(false);
     }
 
     private static TernaryModel Load(string path, ModelOptions options, ModelManifest manifest, ITernaryKernel kernel, CancellationToken cancellationToken)
@@ -286,7 +288,8 @@ public sealed class TernaryModel : IDisposable, IAsyncDisposable
     /// Releases the model: new generations throw <see cref="ObjectDisposedException"/>, and the model no longer holds
     /// its weights, so their memory is freed once generations already running have finished with them, even if the
     /// model object itself is kept. Generations already running are not stopped: each finishes its reply (at most its
-    /// token limit); cancel their tokens to stop them sooner.
+    /// token limit) on its own generation thread, without the worker threads, so more slowly than
+    /// <see cref="ModelInfo.Threads"/> suggests; cancel their tokens to stop them sooner.
     /// </summary>
     public void Dispose()
     {

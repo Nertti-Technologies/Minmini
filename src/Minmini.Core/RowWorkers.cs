@@ -49,7 +49,10 @@ internal sealed class RowWorkers : IDisposable
     private int _workers;
     private bool _stopping;
 
-    // Threads blocked in Monitor.Wait, guarded by _jobs: pulses are sent only when someone is asleep.
+    // Threads blocked in Monitor.Wait, guarded by _jobs: pulses are sent only when someone is asleep. One monitor serves
+    // posts and completions, so a pulse wakes every sleeper, not only the one it concerns (P3 review n3); a post
+    // pulses only when someone sleeps, a completion only when the last helper leaves, and both sides spin first, so in
+    // steady generation threads rarely sleep (decision 51). Kept: per-job signals would add state to every job.
     private int _sleeping;
 
     // Bumped under _jobs each time a job is posted; spinning workers watch it without the lock.
