@@ -546,8 +546,9 @@ internal sealed class CommandLine(Func<ModelSource, ModelOptions, CancellationTo
                   --warmup <n>        discarded runs first (default 1)
                   --threads <n,...>   thread counts to compare, one report each (default: one per logical processor;
                                       with --kernels: 1 and one per logical processor)
-                  --ignore-end        keep generating past the end token, so every run is exactly --max-tokens
-                                      long (to match another engine's run of the same length)
+                  --ignore-end        keep generating past the end token, so every run is --max-tokens long
+                                      unless the context fills first (to match another engine's run of the same
+                                      length)
                   --kernels           time each kernel alone (ns per matrix-vector product) on the official
                                       model's shapes and its output head instead of generation; needs
                                       no model

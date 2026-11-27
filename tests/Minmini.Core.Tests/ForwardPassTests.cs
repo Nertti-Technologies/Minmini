@@ -240,6 +240,66 @@ public sealed class ForwardPassTests
         }));
     }
 
+    // PB security review N-2: two different sequences at once on one set of workers, with attention split into
+    // one-row chunks, each give exactly their single-threaded logits; per-thread scratch never mixes them.
+    [Fact]
+    public void Concurrent_sequences_sharing_workers_do_not_mix()
+    {
+        int[][] prompts = [[1, 5, 2, 7, 0, 3, 3, 6, 4, 2, 1, 7], [6, 0, 4, 4, 1, 2, 5, 7, 3, 0, 6, 1]];
+        float[][][] single = [.. prompts.Select(p => Run(s_tiny, p))];
+        using var workers = new RowWorkers(4, minimumRows: 1);
+        var failures = new System.Collections.Concurrent.ConcurrentQueue<Exception>();
+        Thread[] callers =
+        [
+            .. prompts.Select((prompt, which) => new Thread(() =>
+            {
+                try
+                {
+                    for (int repeat = 0; repeat < 20; repeat++)
+                    {
+                        var pass = new ForwardPass(s_tiny, new ScalarTernaryKernel(), workers: workers);
+                        for (int i = 0; i < prompt.Length; i++)
+                        {
+                            float[] logits = pass.Next(prompt[i]).ToArray();
+                            Assert.Equal(single[which][i].Select(BitConverter.SingleToInt32Bits), logits.Select(BitConverter.SingleToInt32Bits));
+                        }
+                    }
+                }
+#pragma warning disable CA1031 // Collected and asserted on the test thread.
+                catch (Exception ex)
+#pragma warning restore CA1031
+                {
+                    failures.Enqueue(ex);
+                }
+            })),
+        ];
+
+        Array.ForEach(callers, c => c.Start());
+        Array.ForEach(callers, c => c.Join());
+        Assert.Empty(failures);
+    }
+
+    // PB review M1: a sequence that grows, without rewinding, allocates nothing once its cache is sized. A fresh pass
+    // on a thread that has run attention only at short lengths, so per-thread scratch sized to the length (not the
+    // cache) would allocate at every new position.
+    [Fact]
+    public void A_growing_sequence_allocates_nothing_within_its_cache()
+    {
+        var warm = new ForwardPass(s_tiny, new ScalarTernaryKernel(), initialCapacity: 16);
+        warm.Next(1);
+        warm.Next(2);
+
+        var pass = new ForwardPass(s_tiny, new ScalarTernaryKernel(), initialCapacity: 16);
+        pass.Next(1);
+        long before = GC.GetAllocatedBytesForCurrentThread();
+        for (int token = 0; token < 12; token++)
+        {
+            pass.Next(token % 8);
+        }
+
+        Assert.Equal(0, GC.GetAllocatedBytesForCurrentThread() - before);
+    }
+
     // Decision 52: a prompt advanced in batches leaves exactly the state of advancing it one token at a time; checked
     // by the logits of the last prompt token and of three tokens after it, bit for bit, on the scalar kernel and on
     // this CPU's kernel, on one and on several threads. 37 prompt tokens leave partial batches at every size.

@@ -35,6 +35,7 @@ Minmini.GenerationErrorCodes : static class
 Minmini.GenerationErrorCodes::public const System.String ContextFull = MN4002
 Minmini.GenerationErrorCodes::public const System.String InvalidOptions = MN4001
 Minmini.GenerationErrorCodes::public const System.String NonFiniteLogits = MN4003
+Minmini.GenerationErrorCodes::public const System.String NoTextToken = MN4005
 Minmini.GenerationErrorCodes::public const System.String UnsupportedContent = MN4004
 Minmini.GenerationException : sealed class Minmini.MinminiException
 Minmini.GenerationException::public .ctor(System.String code, System.String message)

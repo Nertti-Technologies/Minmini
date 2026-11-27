@@ -44,6 +44,7 @@ public sealed partial class ErrorCatalogueTests
         ["MN4002"] = "GenerationErrorCodes.ContextFull",
         ["MN4003"] = "GenerationErrorCodes.NonFiniteLogits",
         ["MN4004"] = "GenerationErrorCodes.UnsupportedContent",
+        ["MN4005"] = "GenerationErrorCodes.NoTextToken",
         ["MN5001"] = "DownloadErrorCodes.UnknownModel",
         ["MN5002"] = "DownloadErrorCodes.RefusedLocation",
         ["MN5003"] = "DownloadErrorCodes.Transfer",

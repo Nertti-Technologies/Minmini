@@ -28,6 +28,13 @@ public static class GenerationErrorCodes
     /// result, or a role other than system, user and assistant. Nothing is dropped silently; the message names what.
     /// </summary>
     public const string UnsupportedContent = "MN4004";
+
+    /// <summary>
+    /// Generation was asked to continue past the end of the reply (<c>minmini bench --ignore-end</c>), but every text
+    /// token scored the lowest possible value, so only an end token could follow: the file is corrupt or not a
+    /// supported model (decision 61).
+    /// </summary>
+    public const string NoTextToken = "MN4005";
 }
 
 /// <summary>

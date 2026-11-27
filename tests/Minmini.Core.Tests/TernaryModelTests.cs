@@ -241,6 +241,18 @@ public sealed class TernaryModelTests : IDisposable
         Assert.Equal(before, tokens.Take(4));
     }
 
+    // PB reviews L-1, m1: a control token picked again after it was masked means every text token ties at the lowest
+    // score; refused with MN4005, never a loop.
+    [Fact]
+    public async Task Ignoring_the_end_refuses_a_control_token_picked_again()
+    {
+        using TernaryModel model = await Load(cancellationToken: TestContext.Current.CancellationToken);
+        model.CreateSampler = _ => new ScriptedSampler(257, 256, 257, 'a');
+        GenerationException ex = await Assert.ThrowsAsync<GenerationException>(
+            () => Collect(model.GenerateAsync(s_hello, Greedy(2), ignoreEnd: true, TestContext.Current.CancellationToken)));
+        Assert.Equal(GenerationErrorCodes.NoTextToken, ex.Code);
+    }
+
     // Delegates to a real sampler, except that the given call returns the control token 257.
     private sealed class EndOnCallSampler(ISampler inner, int call) : ISampler
     {

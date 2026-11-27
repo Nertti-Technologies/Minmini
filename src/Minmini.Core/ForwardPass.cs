@@ -242,7 +242,8 @@ internal sealed class ForwardPass
     // Fewest (token, head) rows per chunk, so a chunk carries about as much work as the workers' minimum rows of an
     // embedding-wide ternary product: one row there is EmbeddingLength multiply-adds, one attention row about
     // 2 x length x head dimension (scores, then the value sum). With the defaults, a 20-position generation step stays on
-    // one thread and a 466-token prompt splits two rows per chunk. An estimate, like DefaultMinimumRows.
+    // one thread below 64 positions, and the last batches of a 466-token prompt split two rows per chunk. An estimate,
+    // like DefaultMinimumRows.
     private int AttentionMinimumRows()
     {
         long rowWork = 2L * (Position + _tokens) * _headDimension;
@@ -265,7 +266,7 @@ internal sealed class ForwardPass
             queryHalf[d] = (float)(Half)query[d];
         }
 
-        Span<float> scores = scratch.Scores(length);
+        Span<float> scores = scratch.Scores(length, _cache.Capacity);
         for (int j = 0; j < length; j++)
         {
             ReadOnlySpan<Half> key = keys.Slice((j * _kvWidth) + kvOffset, _headDimension);
@@ -292,8 +293,11 @@ internal sealed class ForwardPass
         }
     }
 
-    // Per-thread scratch for AttendHead: a thread runs one chunk at a time, so it never shares its scratch. Grows with
-    // the longest sequence seen (4 bytes a position) and is then reused, so steady state allocates nothing.
+    // Per-thread scratch for AttendHead: a thread runs one chunk at a time, so it never shares its scratch, and every
+    // element is written before it is read. The scores grow to the cache's capacity, not to the current length, so a
+    // growing sequence allocates only when the cache itself grows (PB review M1). Worst case per thread: the context
+    // length in floats, 4 MiB at Minmini.Gguf's cap of 2^20 positions, plus one head's query; held until the thread
+    // ends (a worker after RowWorkers.DefaultIdleTimeout idle).
     private sealed class AttentionScratch
     {
         [ThreadStatic]
@@ -314,11 +318,11 @@ internal sealed class ForwardPass
             return _query.AsSpan(0, length);
         }
 
-        public Span<float> Scores(int length)
+        public Span<float> Scores(int length, int capacity)
         {
             if (_scores.Length < length)
             {
-                _scores = new float[length];
+                _scores = new float[Math.Max(length, capacity)];
             }
 
             return _scores.AsSpan(0, length);

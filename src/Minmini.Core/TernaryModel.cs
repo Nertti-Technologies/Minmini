@@ -410,15 +410,23 @@ public sealed class TernaryModel : IDisposable, IAsyncDisposable
     }
 
     // Picks again with every control token chosen so far at the lowest finite score (the sampler refuses non-finite
-    // logits), until it picks a text token. Each pass masks a different control token, so it ends within the number of
-    // control tokens, and the vocabulary always holds text tokens. Only for bench --ignore-end; the copy is made only
-    // on a step where a control token was picked.
+    // logits), until it picks a text token. A control token picked again is already at that score, so every text token
+    // is too (a tie): refused with MN4005 rather than looping (PB reviews L-1, m1). So each pass masks a different
+    // control token and the loop ends within the number of control tokens. Only for bench --ignore-end; the copy is
+    // made only on a step where a control token was picked.
     private int SampleIgnoringEnd(ISampler sampler, ReadOnlySpan<float> logits, int chosen, List<int> history, ref float[]? masked)
     {
         masked ??= new float[logits.Length];
         logits.CopyTo(masked);
         while (_chat.EndsReply(chosen))
         {
+            if (masked[chosen] == float.MinValue)
+            {
+                throw new GenerationException(
+                    GenerationErrorCodes.NoTextToken,
+                    "every text token scored the lowest possible value, so the reply cannot continue past its end. The file is corrupt or not a supported model. Use the published BitNet b1.58 GGUF file.");
+            }
+
             masked[chosen] = float.MinValue;
             chosen = sampler.Sample(masked, CollectionsMarshal.AsSpan(history));
         }
