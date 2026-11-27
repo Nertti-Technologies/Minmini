@@ -1,6 +1,8 @@
+using System.Buffers;
 using System.Globalization;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
+using System.Text;
 using System.Threading.Channels;
 using Minmini.Gguf;
 using Minmini.Kernels;
@@ -116,9 +118,10 @@ public sealed class TernaryModel : IDisposable, IAsyncDisposable
             {
                 return await LoadAsync(path, options, manifest, cancellationToken).ConfigureAwait(false);
             }
-            catch (ModelFileException) when (attempt == 1 && !File.Exists(path))
+            catch (ModelFileException) when (attempt == 1 && (loaded is null || !File.Exists(path)))
             {
-                // Another load deleted a damaged copy between the check above and the open: download it afresh.
+                // Another load deleted a damaged copy between the check above and the open (or before the stamp, even
+                // if a third load has put a fresh copy back since): try again, downloading it afresh if it is missing.
             }
             catch (ModelFileException ex) when (ex.Code != ModelFileErrorCodes.Io)
             {
@@ -403,24 +406,32 @@ public sealed class TernaryModel : IDisposable, IAsyncDisposable
     internal static string Printable(string text)
     {
         const int Longest = 96;
-        int length = Math.Min(text.Length, Longest);
-        if (length < text.Length && char.IsHighSurrogate(text[length - 1]))
+        var shown = new StringBuilder(Math.Min(text.Length, Longest) + 1);
+        int index = 0;
+        while (index < text.Length)
         {
-            length--;
+            // Whole characters, so a format character outside the basic plane (tag characters, U+E0001 and up) is
+            // classified like any other, and a surrogate pair is never cut.
+            bool valid = Rune.DecodeFromUtf16(text.AsSpan(index), out Rune rune, out int used) == OperationStatus.Done;
+            if (shown.Length + used > Longest)
+            {
+                return shown.Append('…').ToString();
+            }
+
+            bool safe = valid && Rune.GetUnicodeCategory(rune) is not (UnicodeCategory.Control or UnicodeCategory.Format or UnicodeCategory.LineSeparator or UnicodeCategory.ParagraphSeparator);
+            if (safe)
+            {
+                shown.Append(text, index, used);
+            }
+            else
+            {
+                shown.Append('?', valid ? 1 : used);
+            }
+
+            index += used;
         }
 
-        string shown = string.Create(length, text, static (span, source) =>
-        {
-            for (int i = 0; i < span.Length; i++)
-            {
-                char c = source[i];
-                bool safe = char.IsHighSurrogate(c) ? i + 1 < span.Length && char.IsLowSurrogate(source[i + 1])
-                    : char.IsLowSurrogate(c) ? i > 0 && char.IsHighSurrogate(source[i - 1])
-                    : char.GetUnicodeCategory(c) is not (UnicodeCategory.Control or UnicodeCategory.Format or UnicodeCategory.LineSeparator or UnicodeCategory.ParagraphSeparator);
-                span[i] = safe ? c : '?';
-            }
-        });
-        return length < text.Length ? shown + "…" : shown;
+        return shown.ToString();
     }
 
     private static void ValidateThreads(ModelOptions options)

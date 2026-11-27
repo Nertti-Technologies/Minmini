@@ -236,6 +236,9 @@ public sealed class ModelDownloadTests : IDisposable
         Assert.Equal("a/b?", TernaryModel.Printable("a/b" + '\uDC00'));
         Assert.Equal("a/??b", TernaryModel.Printable("a/" + '\uDC00' + '\uD800' + "b"));
         Assert.Equal("a/\uD83D\uDE00", TernaryModel.Printable("a/\uD83D\uDE00"));
+
+        // A format character outside the basic plane (a tag character, two UTF-16 units) is one replaced character.
+        Assert.Equal("a/?b", TernaryModel.Printable("a/\U000E0041b"));
     }
 
     [Fact]
@@ -541,10 +544,13 @@ public sealed class ModelDownloadTests : IDisposable
         Task<TernaryModel> load;
         using (FileStream held = await ModelCache.LockAsync(_cached, TestContext.Current.CancellationToken))
         {
-            load = Task.Run(() => Load(new FakeNetwork(_ => throw new InvalidOperationException("the network must not be used"))), TestContext.Current.CancellationToken);
+            var opening = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            load = Task.Run(() => LoadSignalling(opening), TestContext.Current.CancellationToken);
 
-            // The tiny model fails its check in milliseconds; still running after this, the load is waiting for the lock.
-            await Task.Delay(1000, TestContext.Current.CancellationToken);
+            // The load has stamped the damaged copy and is opening it; the tiny model fails its check in milliseconds,
+            // so still running after this, it is waiting for the lock.
+            await opening.Task.WaitAsync(TimeSpan.FromSeconds(30), TestContext.Current.CancellationToken);
+            await Task.Delay(500, TestContext.Current.CancellationToken);
             Assert.False(load.IsCompleted);
 
             // Replaced as a download does it: a new file moved into place.
@@ -568,11 +574,23 @@ public sealed class ModelDownloadTests : IDisposable
         await File.WriteAllBytesAsync(_cached, damaged, TestContext.Current.CancellationToken);
         using FileStream held = await ModelCache.LockAsync(_cached, TestContext.Current.CancellationToken);
         using var cancel = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
-        cancel.CancelAfter(500);
-        Task<TernaryModel> load = Load(new FakeNetwork(_ => throw new InvalidOperationException("the network must not be used")), cancellationToken: cancel.Token);
+        var opening = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        Task<TernaryModel> load = LoadSignalling(opening, cancel.Token);
+
+        // Cancelled only once the load has opened the damaged copy and gone on to wait for the lock.
+        await opening.Task.WaitAsync(TimeSpan.FromSeconds(30), TestContext.Current.CancellationToken);
+        await Task.Delay(500, TestContext.Current.CancellationToken);
+        Assert.False(load.IsCompleted);
+        await cancel.CancelAsync();
         await Assert.ThrowsAnyAsync<OperationCanceledException>(() => load.WaitAsync(TimeSpan.FromSeconds(30), TestContext.Current.CancellationToken));
         Assert.Equal(damaged, await File.ReadAllBytesAsync(_cached, TestContext.Current.CancellationToken));
     }
+
+    // A cached-model load with no network that signals just before it opens the cached file.
+    private Task<TernaryModel> LoadSignalling(TaskCompletionSource opening, CancellationToken? cancellationToken = null) =>
+        TernaryModel.LoadAsync(
+            ModelSource.FromHub("test/tiny"), Options(), _manifest, () => new FakeNetwork(_ => throw new InvalidOperationException("the network must not be used")),
+            TimeSpan.FromSeconds(30), cancellationToken ?? TestContext.Current.CancellationToken, beforeOpen: () => opening.TrySetResult());
 
     // P4 top-up review m2: the cached file is deleted (by another load, finding it damaged) between the check that it
     // exists and the open. The load downloads it afresh instead of failing with MN1009.
