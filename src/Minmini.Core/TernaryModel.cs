@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using System.Threading.Channels;
@@ -69,9 +70,10 @@ public sealed class TernaryModel : IDisposable, IAsyncDisposable
     public static Task<TernaryModel> LoadAsync(ModelSource source, ModelOptions? options = null, CancellationToken cancellationToken = default) =>
         LoadAsync(source, options, ModelManifest.Shipped, ModelDownloader.CreateHandler, ModelDownloader.DefaultIdleTimeout, cancellationToken);
 
-    // Tests pass their own manifest, a fake network and a short stall limit.
+    // Tests pass their own manifest, a fake network and a short stall limit, and can act just before a cached file is
+    // opened.
     internal static async Task<TernaryModel> LoadAsync(
-        ModelSource source, ModelOptions? options, ModelManifest manifest, Func<HttpMessageHandler> createHandler, TimeSpan idleTimeout, CancellationToken cancellationToken)
+        ModelSource source, ModelOptions? options, ModelManifest manifest, Func<HttpMessageHandler> createHandler, TimeSpan idleTimeout, CancellationToken cancellationToken, Action? beforeOpen = null)
     {
         ArgumentNullException.ThrowIfNull(source);
         options ??= new ModelOptions();
@@ -92,39 +94,79 @@ public sealed class TernaryModel : IDisposable, IAsyncDisposable
             DownloadErrorCodes.UnknownModel,
             $"the repository '{Printable(source.Repository!)}' holds no model Minmini supports. Use microsoft/bitnet-b1.58-2B-4T-gguf, or load a file.");
         string path = ModelCache.PathFor(options.CacheDirectory, entry);
-        if (!File.Exists(path))
+
+        // At most two attempts: the second follows only when another load changed the cached file under this one
+        // (P4 top-up review m1, m2).
+        for (int attempt = 1; ; attempt++)
         {
-            // A second load of the same model waits here for the first one's download, then finds the file.
-            using FileStream held = await ModelCache.LockAsync(path, cancellationToken).ConfigureAwait(false);
             if (!File.Exists(path))
             {
-                using HttpMessageHandler handler = createHandler();
-                await new ModelDownloader(handler, idleTimeout).DownloadAsync(entry, path, options.DownloadProgress, cancellationToken).ConfigureAwait(false);
+                // A second load of the same model waits here for the first one's download, then finds the file.
+                using FileStream held = await ModelCache.LockAsync(path, cancellationToken).ConfigureAwait(false);
+                if (!File.Exists(path))
+                {
+                    using HttpMessageHandler handler = createHandler();
+                    await new ModelDownloader(handler, idleTimeout).DownloadAsync(entry, path, options.DownloadProgress, cancellationToken).ConfigureAwait(false);
+                }
             }
-        }
 
-        try
-        {
-            return await LoadAsync(path, options, manifest, cancellationToken).ConfigureAwait(false);
-        }
-        catch (ModelFileException ex) when (ex.Code != ModelFileErrorCodes.Io)
-        {
-            // The file was checked when it was downloaded, so any other model-file error means the copy was changed
-            // or damaged since: truncated, emptied, overwritten or edited (P4-R1 M1). Deleting it lets the next load
-            // download it afresh. MN1009 is left alone: the file could not be read at all (permissions, a lock, a
-            // special file), which deleting would not fix and might make worse.
+            FileStamp? loaded = FileStamp.Of(path);
+            beforeOpen?.Invoke();
             try
             {
-                // Under the lock, so a download another load has just started is not deleted with it.
-                using FileStream held = await ModelCache.LockAsync(path, CancellationToken.None).ConfigureAwait(false);
-                File.Delete(path);
+                return await LoadAsync(path, options, manifest, cancellationToken).ConfigureAwait(false);
             }
-            catch (Exception deleteError) when (deleteError is IOException or UnauthorizedAccessException)
+            catch (ModelFileException) when (attempt == 1 && !File.Exists(path))
             {
-                throw new DownloadException(DownloadErrorCodes.Checksum, $"the cached copy of '{entry.Name}' at {path} is damaged and could not be deleted: {deleteError.Message} Delete it, then load again.", ex);
+                // Another load deleted a damaged copy between the check above and the open: download it afresh.
             }
+            catch (ModelFileException ex) when (ex.Code != ModelFileErrorCodes.Io)
+            {
+                // The file was checked when it was downloaded, so any other model-file error means the copy was
+                // changed or damaged since: truncated, emptied, overwritten or edited (P4-R1 M1). Deleting it lets the
+                // next load download it afresh. MN1009 is left alone: the file could not be read at all (permissions,
+                // a lock, a special file), which deleting would not fix and might make worse.
+                bool replaced;
+                try
+                {
+                    // Under the lock, so a download another load has just started is not deleted with it. The wait is
+                    // cancellable; a cancelled load leaves the file, and the next load finds it damaged again.
+                    using FileStream held = await ModelCache.LockAsync(path, cancellationToken).ConfigureAwait(false);
 
-            throw new DownloadException(DownloadErrorCodes.Checksum, $"the cached copy of '{entry.Name}' was damaged and has been deleted. Load again to download it afresh.", ex);
+                    // Deleted only if it is still the copy that failed: another load may have replaced it with a
+                    // fresh, verified download while this one waited.
+                    replaced = FileStamp.Of(path) != loaded;
+                    if (!replaced)
+                    {
+                        File.Delete(path);
+                    }
+                }
+                catch (Exception deleteError) when (deleteError is IOException or UnauthorizedAccessException)
+                {
+                    throw new DownloadException(DownloadErrorCodes.Checksum, $"the cached copy of '{entry.Name}' at {path} is damaged and could not be deleted: {deleteError.Message} Delete it, then load again.", ex);
+                }
+
+                if (!replaced)
+                {
+                    throw new DownloadException(DownloadErrorCodes.Checksum, $"the cached copy of '{entry.Name}' was damaged and has been deleted. Load again to download it afresh.", ex);
+                }
+
+                if (attempt > 1)
+                {
+                    throw new DownloadException(DownloadErrorCodes.Checksum, $"the cached copy of '{entry.Name}' was damaged and another load replaced it while this one waited. Load again.", ex);
+                }
+            }
+        }
+    }
+
+    // A file's identity for the damaged-copy check: a replacement is written to a new file and moved into place, so
+    // its last-write time differs even when its length does not.
+    private readonly record struct FileStamp(long Length, DateTime LastWriteUtc)
+    {
+        public static FileStamp? Of(string path)
+        {
+            var file = new FileInfo(path);
+            return file.Exists ? new FileStamp(file.Length, file.LastWriteTimeUtc) : null;
         }
     }
 
@@ -258,7 +300,7 @@ public sealed class TernaryModel : IDisposable, IAsyncDisposable
             {
                 fits = _chat.TryEncode(messages, _contextTokens - 1, cancellationToken, out prompt);
             }
-            catch (ArgumentException ex) when (ex is not ArgumentNullException and not ArgumentOutOfRangeException)
+            catch (UnsupportedContentException)
             {
                 // Text that is not well-formed UTF-16 (an unpaired surrogate) or a role outside the enum: the caller's
                 // content, so it gets a code (P4-R1 m2).
@@ -354,19 +396,31 @@ public sealed class TernaryModel : IDisposable, IAsyncDisposable
         }
     }
 
-    // Caller text quoted in a message, with control characters such as newlines replaced, so it cannot forge log
-    // lines (P4-R2 L5), and cut to a length a repository name never exceeds.
-    private static string Printable(string text)
+    // Caller text quoted in a message, made safe for a terminal or log, and cut to a length a repository name never
+    // exceeds. Replaced with '?': control characters such as newlines (P4-R2 L5), format characters such as bidi
+    // overrides, line and paragraph separators, which some viewers treat as new lines, and unpaired surrogates (P4
+    // top-up review L1). The cut never splits a surrogate pair.
+    internal static string Printable(string text)
     {
         const int Longest = 96;
-        string shown = string.Create(Math.Min(text.Length, Longest), text, static (span, source) =>
+        int length = Math.Min(text.Length, Longest);
+        if (length < text.Length && char.IsHighSurrogate(text[length - 1]))
+        {
+            length--;
+        }
+
+        string shown = string.Create(length, text, static (span, source) =>
         {
             for (int i = 0; i < span.Length; i++)
             {
-                span[i] = char.IsControl(source[i]) ? '?' : source[i];
+                char c = source[i];
+                bool safe = char.IsHighSurrogate(c) ? i + 1 < span.Length && char.IsLowSurrogate(source[i + 1])
+                    : char.IsLowSurrogate(c) ? i > 0 && char.IsHighSurrogate(source[i - 1])
+                    : char.GetUnicodeCategory(c) is not (UnicodeCategory.Control or UnicodeCategory.Format or UnicodeCategory.LineSeparator or UnicodeCategory.ParagraphSeparator);
+                span[i] = safe ? c : '?';
             }
         });
-        return text.Length > Longest ? shown + "…" : shown;
+        return length < text.Length ? shown + "…" : shown;
     }
 
     private static void ValidateThreads(ModelOptions options)

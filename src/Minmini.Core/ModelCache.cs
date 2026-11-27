@@ -96,7 +96,12 @@ internal static class ModelCache
     /// or deletes it at a time; others wait, then find the finished file. The lock is the operating system's exclusive
     /// open (<see cref="FileShare.None"/>; advisory <c>flock</c> on Unix), released when the stream is disposed, even
     /// if the process dies. The lock file itself is kept: deleting it while another process waits on it would let two
-    /// holders in.
+    /// holders in. Two opens in one process conflict exactly as two processes do (a <c>flock</c> belongs to the open
+    /// file, and Windows share modes apply per handle), so the in-process tests exercise the cross-process path.
+    /// Where locking is unavailable (<c>DOTNET_SYSTEM_IO_DISABLEFILELOCKING=1</c>, or a network file system whose
+    /// locks are local only), loads are not serialised and may download the same model twice; integrity still holds,
+    /// since each download writes its own partial file, moves it into place whole and every load checks the SHA-256
+    /// (P4 top-up review I1).
     /// </summary>
     public static async Task<FileStream> LockAsync(string file, CancellationToken cancellationToken)
     {
@@ -124,7 +129,8 @@ internal static class ModelCache
 
     // Only "another holder has it" is waited out; any other failure (permissions, a missing folder) is reported.
     // Windows: ERROR_SHARING_VIOLATION and ERROR_LOCK_VIOLATION. Unix: .NET reports the flock errno EWOULDBLOCK as the
-    // HResult, 11 on Linux and 35 on macOS (measured on macOS, 19 Nov 2026).
+    // HResult, 11 on Linux and 35 on macOS (macOS measured 19 Nov 2026; Linux x64 and ARM64 and Windows confirmed 27 Nov
+    // 2026 by the lock-wait tests, which would get MN5005 instead of waiting if the code were wrong).
     private static bool IsHeldByAnother(IOException ex) =>
         ex.GetType() == typeof(IOException) && ex.HResult switch
         {

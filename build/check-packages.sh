@@ -45,6 +45,11 @@ group_dependencies() {
         inside && /<dependency / { match($0, /id="[^"]*"/); print substr($0, RSTART + 4, RLENGTH - 5) }' | sort | tr '\n' ' '
 }
 
+# The target frameworks of a package's dependency groups, sorted and space-separated.
+group_frameworks() {
+    unzip -p "$1" '*.nuspec' | grep -o '<group targetFramework="[^"]*"' | sed 's/.*="//;s/"$//' | sort | tr '\n' ' '
+}
+
 # Every file a package must hold, and nothing else: the legal files, NuGet's own metadata, and the listed payload.
 expect_files() {
     local package=$1 nuspec=$2; shift 2
@@ -69,6 +74,11 @@ for package in "$out"/*.nupkg; do
 done
 
 core="$out/Minmini.$version.nupkg"
+# Exactly the two planned frameworks, so a third one cannot slip past the per-framework dependency checks (P4
+# top-up review n3).
+for library in "$core" "$out/Minmini.Extensions.AI.$version.nupkg"; do
+    [ "$(group_frameworks "$library")" = "net10.0 net11.0 " ] || fail "$(basename "$library") has dependency groups for '$(group_frameworks "$library")', expected net10.0 and net11.0."
+done
 for framework in net10.0 net11.0; do
     for assembly in Minmini.Core Minmini.Gguf Minmini.Tokenizer Minmini.Kernels; do
         entries "$core" | grep -qx "lib/$framework/$assembly.dll" || fail "Minmini lacks lib/$framework/$assembly.dll."

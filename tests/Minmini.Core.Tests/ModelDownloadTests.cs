@@ -218,6 +218,42 @@ public sealed class ModelDownloadTests : IDisposable
         Assert.Empty(network.Requests);
     }
 
+    // P4 top-up review L1: repository text quoted in a message cannot break or reverse a log line.
+    [Theory]
+    [InlineData("a/b\nfake log line", "a/b?fake log line")]
+    [InlineData("a/b\u2028fake", "a/b?fake")]
+    [InlineData("a/b\u2029fake", "a/b?fake")]
+    [InlineData("a/\u202Eb", "a/?b")]
+    [InlineData("a/\u200Bb", "a/?b")]
+    public void Quoted_repository_text_is_made_safe(string text, string shown) =>
+        Assert.Equal(shown, TernaryModel.Printable(text));
+
+    // Built at run time: attribute strings are stored as UTF-8, which cannot hold a lone surrogate.
+    [Fact]
+    public void Lone_surrogates_are_replaced_and_pairs_kept()
+    {
+        Assert.Equal("a/?b", TernaryModel.Printable("a/" + '\uD800' + "b"));
+        Assert.Equal("a/b?", TernaryModel.Printable("a/b" + '\uDC00'));
+        Assert.Equal("a/??b", TernaryModel.Printable("a/" + '\uDC00' + '\uD800' + "b"));
+        Assert.Equal("a/\uD83D\uDE00", TernaryModel.Printable("a/\uD83D\uDE00"));
+    }
+
+    [Fact]
+    public void Quoted_text_is_cut_without_splitting_a_surrogate_pair()
+    {
+        string text = new string('x', 95) + "\uD83D\uDE00" + "tail";
+        Assert.Equal(new string('x', 95) + "…", TernaryModel.Printable(text));
+        Assert.Equal(new string('x', 96) + "…", TernaryModel.Printable(new string('x', 100)));
+        Assert.Equal(new string('x', 96), TernaryModel.Printable(new string('x', 96)));
+    }
+
+    [Fact]
+    public async Task An_unknown_repository_message_carries_no_line_break_or_bidi_override()
+    {
+        DownloadException ex = await Fails(DownloadErrorCodes.UnknownModel, new FakeNetwork(_ => throw new InvalidOperationException("the network must not be used")), repository: "someone/x\u2028injected\u202E");
+        Assert.Contains("'someone/x?injected?'", ex.Message, StringComparison.Ordinal);
+    }
+
     [Fact]
     public async Task Options_are_checked_before_downloading()
     {
@@ -491,6 +527,75 @@ public sealed class ModelDownloadTests : IDisposable
         cancel.CancelAfter(300);
         await Assert.ThrowsAnyAsync<OperationCanceledException>(() => Load(new FakeNetwork(_ => Body(_bytes)), cancellationToken: cancel.Token));
         Assert.False(File.Exists(_cached));
+    }
+
+    // P4 top-up review m1: a load that finds a damaged copy waits for the lock, during which another load replaces
+    // the copy with a fresh download. The fresh copy is kept and loaded, not deleted.
+    [Fact]
+    public async Task A_damaged_copy_replaced_while_waiting_for_the_lock_is_kept_and_loaded()
+    {
+        CreateCacheFolders();
+        byte[] damaged = (byte[])_bytes.Clone();
+        damaged[^1] ^= 0x01;
+        await File.WriteAllBytesAsync(_cached, damaged, TestContext.Current.CancellationToken);
+        Task<TernaryModel> load;
+        using (FileStream held = await ModelCache.LockAsync(_cached, TestContext.Current.CancellationToken))
+        {
+            load = Task.Run(() => Load(new FakeNetwork(_ => throw new InvalidOperationException("the network must not be used"))), TestContext.Current.CancellationToken);
+
+            // The tiny model fails its check in milliseconds; still running after this, the load is waiting for the lock.
+            await Task.Delay(1000, TestContext.Current.CancellationToken);
+            Assert.False(load.IsCompleted);
+
+            // Replaced as a download does it: a new file moved into place.
+            string fresh = _cached + ".fresh";
+            await File.WriteAllBytesAsync(fresh, _bytes, TestContext.Current.CancellationToken);
+            File.SetLastWriteTimeUtc(fresh, File.GetLastWriteTimeUtc(_cached).AddSeconds(5));
+            File.Move(fresh, _cached, overwrite: true);
+        }
+
+        using TernaryModel model = await load.WaitAsync(TimeSpan.FromSeconds(30), TestContext.Current.CancellationToken);
+        Assert.Equal(_bytes, await File.ReadAllBytesAsync(_cached, TestContext.Current.CancellationToken));
+    }
+
+    // P4 top-up review m1: the wait for the lock before deleting a damaged copy is cancellable, and leaves the file.
+    [Fact]
+    public async Task A_damaged_copy_load_waiting_for_the_lock_can_be_cancelled()
+    {
+        CreateCacheFolders();
+        byte[] damaged = (byte[])_bytes.Clone();
+        damaged[^1] ^= 0x01;
+        await File.WriteAllBytesAsync(_cached, damaged, TestContext.Current.CancellationToken);
+        using FileStream held = await ModelCache.LockAsync(_cached, TestContext.Current.CancellationToken);
+        using var cancel = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
+        cancel.CancelAfter(500);
+        Task<TernaryModel> load = Load(new FakeNetwork(_ => throw new InvalidOperationException("the network must not be used")), cancellationToken: cancel.Token);
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => load.WaitAsync(TimeSpan.FromSeconds(30), TestContext.Current.CancellationToken));
+        Assert.Equal(damaged, await File.ReadAllBytesAsync(_cached, TestContext.Current.CancellationToken));
+    }
+
+    // P4 top-up review m2: the cached file is deleted (by another load, finding it damaged) between the check that it
+    // exists and the open. The load downloads it afresh instead of failing with MN1009.
+    [Fact]
+    public async Task A_cached_copy_deleted_just_before_it_is_opened_is_downloaded_again()
+    {
+        CreateCacheFolders();
+        await File.WriteAllBytesAsync(_cached, _bytes, TestContext.Current.CancellationToken);
+        var network = new FakeNetwork(_ => Body(_bytes));
+        bool deleted = false;
+        using TernaryModel model = await TernaryModel.LoadAsync(
+            ModelSource.FromHub("test/tiny"), Options(), _manifest, () => network, TimeSpan.FromSeconds(30), TestContext.Current.CancellationToken,
+            beforeOpen: () =>
+            {
+                if (!deleted)
+                {
+                    deleted = true;
+                    File.Delete(_cached);
+                }
+            });
+
+        Assert.Single(network.Requests);
+        Assert.Equal(_bytes, await File.ReadAllBytesAsync(_cached, TestContext.Current.CancellationToken));
     }
 
     [Fact]

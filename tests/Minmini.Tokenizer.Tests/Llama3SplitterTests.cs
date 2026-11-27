@@ -53,5 +53,5 @@ public sealed class Llama3SplitterTests
     [Theory]
     [MemberData(nameof(UnpairedSurrogates))]
     public void Unpaired_surrogate_is_rejected(string text) =>
-        Assert.Throws<ArgumentException>(() => Split(text));
+        Assert.Throws<UnsupportedContentException>(() => Split(text));
 }

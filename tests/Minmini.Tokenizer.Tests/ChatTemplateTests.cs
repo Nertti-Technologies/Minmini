@@ -56,7 +56,7 @@ public sealed class ChatTemplateTests
 
     [Fact]
     public void Unknown_role_is_rejected() =>
-        Assert.Throws<ArgumentException>(() => s_template.Encode([new((ChatTurnRole)7, "x")]));
+        Assert.Throws<UnsupportedContentException>(() => s_template.Encode([new((ChatTurnRole)7, "x")]));
 
     [Fact]
     public void No_manifest_format_is_mn2004() =>

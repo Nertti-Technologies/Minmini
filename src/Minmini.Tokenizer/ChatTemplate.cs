@@ -115,7 +115,7 @@ internal sealed class ChatTemplate
         ChatTurnRole.System => "System",
         ChatTurnRole.User => "User",
         ChatTurnRole.Assistant => "Assistant",
-        _ => throw new ArgumentException($"Unknown chat role {(int)role}.", nameof(role)),
+        _ => throw new UnsupportedContentException($"Unknown chat role {(int)role}.", nameof(role)),
     };
 
     // The official template trims with Python's str.strip, whose whitespace also includes the four separators

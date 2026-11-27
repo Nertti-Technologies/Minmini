@@ -36,7 +36,7 @@ internal static class Llama3Splitter
         {
             if (Rune.DecodeFromUtf16(text.AsSpan(offset), out Rune rune, out int used) != OperationStatus.Done)
             {
-                throw new ArgumentException($"The text holds an unpaired surrogate at index {offset}.", nameof(text));
+                throw new UnsupportedContentException($"The text holds an unpaired surrogate at index {offset}.", nameof(text));
             }
 
             starts[count] = offset;
