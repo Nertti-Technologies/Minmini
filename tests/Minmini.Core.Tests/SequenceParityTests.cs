@@ -64,7 +64,7 @@ public sealed class SequenceParityHarnessTests : IDisposable
     public void Dispose() => Directory.Delete(_root, recursive: true);
 
     // Writes a capture whose reference is our own greedy output, after `alter` changes the token list.
-    private GoldenFixtures Write(Func<int[], int[]>? alter = null, string? stopType = "limit", Func<float[], float[]>? alterFullPrecision = null, uint? endOfSequence = null, int promptCount = 2)
+    private GoldenFixtures Write(Func<int[], int[]>? alter = null, string? stopType = "limit", Func<float[], float[]>? alterFullPrecision = null, uint? endOfSequence = null, int promptCount = 2, float[]? margins = null)
     {
         Directory.CreateDirectory(Path.Combine(_root, "models"));
         GgufBuilder builder = GgufBuilder.TinyBitNet();
@@ -107,7 +107,7 @@ public sealed class SequenceParityHarnessTests : IDisposable
             Directory.CreateDirectory(folder);
             File.WriteAllText(Path.Combine(folder, "tokens.json"), JsonSerializer.Serialize(prompts[i]));
             File.WriteAllBytes(Path.Combine(folder, "logits.f32"), Bytes(promptLogits));
-            File.WriteAllText(Path.Combine(folder, "greedy.json"), JsonSerializer.Serialize(new { tokens = (alter ?? (t => t))(greedy), stop_type = stopType }));
+            File.WriteAllText(Path.Combine(folder, "greedy.json"), JsonSerializer.Serialize(new { tokens = (alter ?? (t => t))(greedy), stop_type = stopType, top2_margins = margins }));
             File.WriteAllBytes(Path.Combine(folder, "fp_logits.f32"), Bytes((alterFullPrecision ?? (l => l))(promptLogits)));
             File.WriteAllText(Path.Combine(folder, "fp_greedy.json"), JsonSerializer.Serialize(new { tokens = greedy }));
         }
@@ -118,6 +118,17 @@ public sealed class SequenceParityHarnessTests : IDisposable
             prompts = ids,
         }));
         return new GoldenFixtures(_root);
+    }
+
+    private static float[] Floats(byte[] raw)
+    {
+        float[] values = new float[raw.Length / 4];
+        for (int v = 0; v < values.Length; v++)
+        {
+            values[v] = BinaryPrimitives.ReadSingleLittleEndian(raw.AsSpan(v * 4));
+        }
+
+        return values;
     }
 
     private static byte[] Bytes(float[] values)
@@ -179,13 +190,160 @@ public sealed class SequenceParityHarnessTests : IDisposable
         Assert.Equal(["p02-longer"], SequenceParity.FullPrecisionFailures(Run(fixtures)));
     }
 
+    // Margins for the six generated steps: decisive everywhere except step 4, which gets `atFour`.
+    private static float[] MarginsWithStepFour(float atFour) => [2f, 2f, 2f, 2f, atFour, 2f];
+
     [Fact]
-    public void Full_precision_logits_outside_tolerance_fail_comparison_3_only()
+    public void A_divergence_at_a_reference_near_tie_is_reported_not_failed()
     {
+        IReadOnlyList<PromptParity> results = Run(Write(t => [.. t[..4], (t[4] + 1) % 8, t[5]], margins: MarginsWithStepFour(0.3f)));
+        Assert.All(results, r => Assert.Equal(4, r.ReferenceDivergence));
+        Assert.Empty(SequenceParity.ReferenceFailures(results));
+        Assert.Contains("differs at 4 (reference top-two margin 0.3000, near-tie)", SequenceParity.Report(results), StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void A_divergence_where_the_reference_margin_reaches_the_limit_fails()
+    {
+        // The limit itself is not a near-tie: only margins below it excuse a divergence.
+        float limit = (float)ParityTolerances.NearTieMargin;
+        IReadOnlyList<PromptParity> results = Run(Write(t => [.. t[..4], (t[4] + 1) % 8, t[5]], margins: MarginsWithStepFour(limit)));
+        Assert.Equal(["p01-short", "p02-longer"], SequenceParity.ReferenceFailures(results));
+    }
+
+    [Fact]
+    public void Margins_that_do_not_match_the_decided_steps_are_refused()
+    {
+        Assert.Throws<InvalidDataException>(() => Run(Write(margins: [0.1f, 0.2f])));
+        Directory.Delete(_root, recursive: true);
+        Assert.Throws<InvalidDataException>(() => Run(Write(margins: MarginsWithStepFour(-1f))));
+    }
+
+    [Fact]
+    public void Full_precision_far_from_both_engines_passes_comparison_3()
+    {
+        // The reference is our own output here, so it is exactly as far from the full-precision logits as we are.
         var random = new Random(3);
         IReadOnlyList<PromptParity> results = Run(Write(alterFullPrecision: l => [.. l.Select(_ => (float)random.NextDouble())]));
         Assert.Empty(SequenceParity.ReferenceFailures(results));
-        Assert.Equal(["p01-short", "p02-longer"], SequenceParity.FullPrecisionFailures(results));
+        Assert.Empty(SequenceParity.FullPrecisionFailures(results));
+    }
+
+    [Fact]
+    public void Ours_further_from_full_precision_than_the_reference_fails_comparison_3()
+    {
+        GoldenFixtures fixtures = Write();
+        string folder = Path.Combine(_root, "reference", "p01-short");
+        byte[] ours = File.ReadAllBytes(Path.Combine(folder, "logits.f32"));
+        var random = new Random(5);
+        byte[] other = new byte[ours.Length];
+        for (int i = 0; i < other.Length; i += 4)
+        {
+            BinaryPrimitives.WriteSingleLittleEndian(other.AsSpan(i), (float)random.NextDouble());
+        }
+
+        // Reference and full precision agree exactly (r = 1); ours is unrelated to both.
+        File.WriteAllBytes(Path.Combine(folder, "logits.f32"), other);
+        File.WriteAllBytes(Path.Combine(folder, "fp_logits.f32"), other);
+        Assert.Equal(["p01-short"], SequenceParity.FullPrecisionFailures(Run(fixtures)));
+    }
+
+    [Theory]
+    [InlineData(0.03, false)]
+    [InlineData(0.07, true)]
+    public void Comparison_3_allows_our_r_slightly_below_the_reference_only(double belowReference, bool fails)
+    {
+        GoldenFixtures fixtures = Write(promptCount: 1);
+        string folder = Path.Combine(_root, "reference", "p01-short");
+        double[] ours = [.. Floats(File.ReadAllBytes(Path.Combine(folder, "logits.f32"))).Select(v => (double)v)];
+
+        // s: a fixed pattern, centred and made exactly uncorrelated with our logits, so that for fp = ours + k s
+        // r(ours, fp) = sd(ours) / sqrt(var(ours) + k^2 var(s)). Solve for k at r = 1 - belowReference.
+        double meanOurs = ours.Average();
+        double[] centred = [.. ours.Select(v => v - meanOurs)];
+        double[] s = [.. Enumerable.Range(0, ours.Length).Select(i => Math.Sin(i * 2.399))];
+        double meanS = s.Average();
+        s = [.. s.Select(v => v - meanS)];
+        double projection = s.Zip(centred, (a, b) => a * b).Sum() / centred.Sum(v => v * v);
+        s = [.. s.Zip(centred, (a, b) => a - projection * b)];
+        double r = 1 - belowReference;
+        double k = Math.Sqrt(centred.Sum(v => v * v) * (1 / (r * r) - 1) / s.Sum(v => v * v));
+        float[] fullPrecision = [.. ours.Zip(s, (o, n) => (float)(o + k * n))];
+
+        // The reference equals full precision (r = 1), so ours is allowed down to r = 0.95.
+        File.WriteAllBytes(Path.Combine(folder, "logits.f32"), Bytes(fullPrecision));
+        File.WriteAllBytes(Path.Combine(folder, "fp_logits.f32"), Bytes(fullPrecision));
+        PromptParity result = Run(fixtures)[0];
+        Assert.Equal(r, result.FullPrecisionLogits!.Value.Pearson, 1e-4);
+        Assert.Equal(fails ? ["p01-short"] : [], SequenceParity.FullPrecisionFailures([result]));
+    }
+
+    [Fact]
+    public void Constant_logits_fail_comparison_3_rather_than_pass_on_NaN()
+    {
+        // A constant set has no variance, so r is NaN; a NaN must fail, not slip past a comparison.
+        GoldenFixtures fixtures = Write(promptCount: 1);
+        string folder = Path.Combine(_root, "reference", "p01-short");
+        int n = File.ReadAllBytes(Path.Combine(folder, "logits.f32")).Length / 4;
+        File.WriteAllBytes(Path.Combine(folder, "fp_logits.f32"), Bytes(new float[n]));
+        Assert.Equal(["p01-short"], SequenceParity.FullPrecisionFailures(Run(fixtures)));
+    }
+
+    [Fact]
+    public void Non_finite_fixture_logits_are_refused()
+    {
+        GoldenFixtures fixtures = Write(promptCount: 1);
+        string path = Path.Combine(_root, "reference", "p01-short", "fp_logits.f32");
+        byte[] raw = File.ReadAllBytes(path);
+        BinaryPrimitives.WriteSingleLittleEndian(raw.AsSpan(4), float.NaN);
+        File.WriteAllBytes(path, raw);
+        Assert.Throws<InvalidDataException>(() => Run(fixtures));
+    }
+
+    [Theory]
+    [InlineData("0.5")]
+    [InlineData("\"x\"")]
+    [InlineData("[0.1, \"x\", 0.1, 0.1, 0.1, 0.1]")]
+    public void Malformed_margins_are_refused(string margins)
+    {
+        GoldenFixtures fixtures = Write(promptCount: 1);
+        string path = Path.Combine(_root, "reference", "p01-short", "greedy.json");
+        string json = File.ReadAllText(path).Replace("\"top2_margins\":null", $"\"top2_margins\":{margins}", StringComparison.Ordinal);
+        Assert.Contains(margins, json, StringComparison.Ordinal);
+        File.WriteAllText(path, json);
+        Assert.Throws<InvalidDataException>(() => Run(fixtures));
+    }
+
+    [Theory]
+    [InlineData(4, true)]
+    [InlineData(3, false)]
+    public void An_end_token_stop_needs_a_margin_for_the_end_step_too(int margins, bool accepted)
+    {
+        // Our 4th greedy token, from a first capture of our own output, becomes the file's end token.
+        int fourth = Write(promptCount: 1).Load("p01-short").GreedyTokens[3];
+        Directory.Delete(_root, recursive: true);
+
+        // The reference made 3 tokens, then the end token: 4 decided steps, so 4 margins; the end step is a near-tie.
+        float[] list = [.. Enumerable.Repeat(2f, margins - 1), 0.1f];
+        GoldenFixtures fixtures = Write(t => t[..3], stopType: "eos", endOfSequence: (uint)((fourth + 1) % 8), promptCount: 1, margins: list);
+        if (!accepted)
+        {
+            Assert.Throws<InvalidDataException>(() => Run(fixtures));
+            return;
+        }
+
+        // Ours does not stop where the reference did, but the reference's end step was a near-tie: excused.
+        IReadOnlyList<PromptParity> results = Run(fixtures);
+        Assert.Equal(3, results[0].ReferenceDivergence);
+        Assert.Empty(SequenceParity.ReferenceFailures(results));
+    }
+
+    [Fact]
+    public void Reference_logits_missing_fail_comparison_3()
+    {
+        GoldenFixtures fixtures = Write();
+        File.Delete(Path.Combine(_root, "reference", "p02-longer", "logits.f32"));
+        Assert.Equal(["p02-longer"], SequenceParity.FullPrecisionFailures(Run(fixtures)));
     }
 
     [Fact]

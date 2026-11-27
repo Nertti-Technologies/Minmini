@@ -20,6 +20,10 @@ public sealed record GoldenPrompt(string Id, int[] Tokens, float[]? Logits, int[
 
     /// <summary>Full-precision greedy continuation (comparison 3), or null when not captured.</summary>
     public int[]? FullPrecisionGreedy { get; init; }
+
+    /// <summary>The reference's top-two logit margin at each greedy step it decided, including a final end-token
+    /// step (decision 54), or null when the capture predates it.</summary>
+    public float[]? ReferenceMargins { get; init; }
 }
 
 /// <summary>
@@ -99,6 +103,25 @@ public sealed partial class GoldenFixtures
 
         string? stopType = greedy.RootElement.TryGetProperty("stop_type", out JsonElement stop) && stop.ValueKind == JsonValueKind.String ? stop.GetString() : null;
 
+        float[]? margins = null;
+        if (greedy.RootElement.TryGetProperty("top2_margins", out JsonElement m) && m.ValueKind != JsonValueKind.Null)
+        {
+            if (m.ValueKind != JsonValueKind.Array)
+            {
+                throw new InvalidDataException($"{id}/greedy.json has top2_margins that is not a list.");
+            }
+
+            margins = [.. m.EnumerateArray().Select(v => v.ValueKind == JsonValueKind.Number && v.TryGetSingle(out float f)
+                ? f
+                : throw new InvalidDataException($"{id}/greedy.json has a top2_margins value that is not a number."))];
+            int decided = greedyTokens.Length + (stopType == "eos" ? 1 : 0);
+            if (margins.Length != decided || margins.Any(v => !float.IsFinite(v) || v < 0))
+            {
+                // A short or corrupt list would excuse a divergence it does not describe.
+                throw new InvalidDataException($"{id}/greedy.json has {margins.Length} top2_margins for {decided} decided steps, or invalid values.");
+            }
+        }
+
         int[]? fullPrecisionGreedy = null;
         string fullPrecisionGreedyPath = Path.Combine(folder, "fp_greedy.json");
         if (File.Exists(fullPrecisionGreedyPath))
@@ -112,6 +135,7 @@ public sealed partial class GoldenFixtures
             StopType = stopType,
             FullPrecisionLogits = ReadLogits(id, folder, "fp_logits.f32"),
             FullPrecisionGreedy = fullPrecisionGreedy,
+            ReferenceMargins = margins,
         };
     }
 
@@ -133,6 +157,11 @@ public sealed partial class GoldenFixtures
         for (int i = 0; i < logits.Length; i++)
         {
             logits[i] = BinaryPrimitives.ReadSingleLittleEndian(bytes.AsSpan(i * 4));
+            if (!float.IsFinite(logits[i]))
+            {
+                // A NaN would make every agreement measure NaN, and a comparison on it meaningless.
+                throw new InvalidDataException($"{id}/{name} holds a non-finite value at index {i}.");
+            }
         }
 
         return logits;
