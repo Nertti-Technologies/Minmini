@@ -45,6 +45,7 @@ internal sealed class ForwardPass
     private readonly LinearJob _linear;
     private readonly LogitsJob _logitsJob;
     private readonly AttentionJob _attentionJob;
+    private readonly TokenJob _tokenJob;
 
     /// <param name="weights">The model.</param>
     /// <param name="kernel">The ternary kernel.</param>
@@ -95,6 +96,7 @@ internal sealed class ForwardPass
         _linear = new LinearJob(this);
         _logitsJob = new LogitsJob(this);
         _attentionJob = new AttentionJob(this);
+        _tokenJob = new TokenJob(this);
     }
 
     /// <summary>Number of tokens processed so far; the position of the next token.</summary>
@@ -193,50 +195,24 @@ internal sealed class ForwardPass
 
     private void Attention(int blockIndex, BitNetBlock block)
     {
-        int e = _p.EmbeddingLength, half = _p.RopeDimensionCount / 2;
-        for (int t = 0; t < _tokens; t++)
-        {
-            TransformerMath.RmsNorm(_x.AsSpan(t * e, e), block.AttentionNorm, _p.RmsNormEpsilon, _normed.AsSpan(t * e, e));
-        }
-
-        // Query, key and value read the same input: it is quantized once (P1-R3f).
-        Quantize(block.Query, _normed);
+        // Query, key and value read the same input: it is quantized once (P1-R3f), per token with its norm.
+        RunTokens(TokenStep.AttentionInput, block, blockIndex, block.Query);
         Linear(block.Query, _q);
         Linear(block.Key, _k);
         Linear(block.Value, _v);
-
-        for (int t = 0; t < _tokens; t++)
-        {
-            ReadOnlySpan<float> cos = _ropeCos.AsSpan(t * half, half), sin = _ropeSin.AsSpan(t * half, half);
-            for (int h = 0; h < _p.HeadCount; h++)
-            {
-                TransformerMath.RopeNeox(_q.AsSpan((t * e) + (h * _headDimension), _headDimension), cos, sin);
-            }
-
-            Span<float> k = _k.AsSpan(t * _kvWidth, _kvWidth);
-            for (int h = 0; h < _p.KeyValueHeadCount; h++)
-            {
-                TransformerMath.RopeNeox(k.Slice(h * _headDimension, _headDimension), cos, sin);
-            }
-
-            _cache.Write(blockIndex, t, k, _v.AsSpan(t * _kvWidth, _kvWidth));
-        }
+        RunTokens(TokenStep.RotateAndCache, block, blockIndex, null);
 
         // Every key and value of the batch is written before any token attends, so token t sees positions up to its
         // own, exactly as when tokens come one at a time. Each (token, head) pair is one row for the workers (PB-T04):
         // pairs never combine, so the result does not depend on the thread count.
         _attentionJob.Block = blockIndex;
         _workers.Run(_attentionJob, _tokens * _p.HeadCount, AttentionMinimumRows());
-        for (int t = 0; t < _tokens; t++)
-        {
-            TransformerMath.RmsNorm(_attention.AsSpan(t * e, e), block.AttentionSubNorm, _p.RmsNormEpsilon, _attentionNormed.AsSpan(t * e, e));
-        }
+        RunTokens(TokenStep.AttentionOutputInput, block, blockIndex, block.AttentionOutput);
+        Linear(block.AttentionOutput, _projected);
 
-        Linear(block.AttentionOutput, _attentionNormed, _projected);
-        for (int i = 0; i < _tokens * e; i++)
-        {
-            _x[i] += _projected[i];
-        }
+        // Ordering: the attention output is left in _projected, and FeedForward adds it to _x in its first step (one
+        // hand-off fewer per block). Process always runs FeedForward straight after Attention; a step between them
+        // that read _x or wrote _projected would see or lose the residual.
     }
 
     // Fewest (token, head) rows per chunk, so a chunk carries about as much work as the workers' minimum rows of an
@@ -319,51 +295,126 @@ internal sealed class ForwardPass
 
     private void FeedForward(BitNetBlock block)
     {
-        int e = _p.EmbeddingLength, ff = _p.FeedForwardLength;
-        for (int t = 0; t < _tokens; t++)
-        {
-            TransformerMath.RmsNorm(_x.AsSpan(t * e, e), block.FeedForwardNorm, _p.RmsNormEpsilon, _normed.AsSpan(t * e, e));
-        }
-
-        // Gate and up read the same input: it is quantized once (P1-R3f).
-        Quantize(block.Gate, _normed);
+        // Gate and up read the same input: it is quantized once (P1-R3f). First the attention's residual, which Attention
+        // left in _projected (see the ordering note there).
+        RunTokens(TokenStep.FeedForwardInput, block, 0, block.Gate);
         Linear(block.Gate, _gate);
         Linear(block.Up, _up);
-        for (int i = 0; i < _tokens * ff; i++)
+        RunTokens(TokenStep.DownInput, block, 0, block.Down);
+        Linear(block.Down, _projected);
+        RunTokens(TokenStep.FeedForwardResidual, block, 0, null);
+    }
+
+    // The steps between the products, one token per row (PB-T04b): each token's arithmetic is exactly the earlier
+    // per-token loops', in the same order, so splitting them across the workers changes no bits. A one-token pass runs
+    // on the caller (one chunk). A step that quantizes records the input length for the product that follows.
+    private void RunTokens(TokenStep step, BitNetBlock block, int blockIndex, TernaryLinear? quantizeFor)
+    {
+        if (quantizeFor is not null)
         {
-            float relu = MathF.Max(_gate[i], 0f);
-            _gate[i] = relu * relu * _up[i];
+            _quantizedInputs = quantizeFor.Inputs;
         }
 
-        for (int t = 0; t < _tokens; t++)
-        {
-            TransformerMath.RmsNorm(_gate.AsSpan(t * ff, ff), block.FeedForwardSubNorm, _p.RmsNormEpsilon, _ffnNormed.AsSpan(t * ff, ff));
-        }
+        _tokenJob.Step = step;
+        _tokenJob.Block = block;
+        _tokenJob.BlockIndex = blockIndex;
+        _tokenJob.QuantizeFor = quantizeFor;
+        _workers.Run(_tokenJob, _tokens, minimumRows: 1);
+    }
 
-        Linear(block.Down, _ffnNormed, _projected);
-        for (int i = 0; i < _tokens * e; i++)
+    private void TokenStepFor(int t)
+    {
+        int e = _p.EmbeddingLength, ff = _p.FeedForwardLength;
+        BitNetBlock block = _tokenJob.Block;
+        switch (_tokenJob.Step)
+        {
+            case TokenStep.AttentionInput:
+                TransformerMath.RmsNorm(_x.AsSpan(t * e, e), block.AttentionNorm, _p.RmsNormEpsilon, _normed.AsSpan(t * e, e));
+                QuantizeToken(t, _normed);
+                break;
+            case TokenStep.RotateAndCache:
+                int half = _p.RopeDimensionCount / 2;
+                ReadOnlySpan<float> cos = _ropeCos.AsSpan(t * half, half), sin = _ropeSin.AsSpan(t * half, half);
+                for (int h = 0; h < _p.HeadCount; h++)
+                {
+                    TransformerMath.RopeNeox(_q.AsSpan((t * e) + (h * _headDimension), _headDimension), cos, sin);
+                }
+
+                Span<float> k = _k.AsSpan(t * _kvWidth, _kvWidth);
+                for (int h = 0; h < _p.KeyValueHeadCount; h++)
+                {
+                    TransformerMath.RopeNeox(k.Slice(h * _headDimension, _headDimension), cos, sin);
+                }
+
+                _cache.Write(_tokenJob.BlockIndex, t, k, _v.AsSpan(t * _kvWidth, _kvWidth));
+                break;
+            case TokenStep.AttentionOutputInput:
+                TransformerMath.RmsNorm(_attention.AsSpan(t * e, e), block.AttentionSubNorm, _p.RmsNormEpsilon, _attentionNormed.AsSpan(t * e, e));
+                QuantizeToken(t, _attentionNormed);
+                break;
+            case TokenStep.FeedForwardInput:
+                AddResidual(t);
+                TransformerMath.RmsNorm(_x.AsSpan(t * e, e), block.FeedForwardNorm, _p.RmsNormEpsilon, _normed.AsSpan(t * e, e));
+                QuantizeToken(t, _normed);
+                break;
+            case TokenStep.DownInput:
+                for (int i = t * ff; i < (t + 1) * ff; i++)
+                {
+                    float relu = MathF.Max(_gate[i], 0f);
+                    _gate[i] = relu * relu * _up[i];
+                }
+
+                TransformerMath.RmsNorm(_gate.AsSpan(t * ff, ff), block.FeedForwardSubNorm, _p.RmsNormEpsilon, _ffnNormed.AsSpan(t * ff, ff));
+                QuantizeToken(t, _ffnNormed);
+                break;
+            case TokenStep.FeedForwardResidual:
+                AddResidual(t);
+                break;
+        }
+    }
+
+    private void AddResidual(int t)
+    {
+        int e = _p.EmbeddingLength;
+        for (int i = t * e; i < (t + 1) * e; i++)
         {
             _x[i] += _projected[i];
         }
     }
 
-    // output = W input for each token, rows split across the workers. The inputs are quantized once, here, before the
-    // split.
-    private void Linear(TernaryLinear weight, float[] input, float[] output)
+    // Token t's input to the next product, into the shared scratch at [t * n, (t + 1) * n) with its own scale.
+    private void QuantizeToken(int t, float[] input)
     {
-        Quantize(weight, input);
-        Linear(weight, output);
+        int n = _quantizedInputs;
+        _scales[t] = _tokenJob.QuantizeFor!.Quantize(input.AsSpan(t * n, n), _quantized.AsSpan(t * n, n));
     }
 
-    // Quantizes each token's input into the shared scratch, back to back, with one scale per token. Products that read
-    // the same input reuse it.
-    private void Quantize(TernaryLinear weight, float[] input)
+    private enum TokenStep
     {
-        int n = weight.Inputs;
-        _quantizedInputs = n;
-        for (int t = 0; t < _tokens; t++)
+        AttentionInput,
+        RotateAndCache,
+        AttentionOutputInput,
+        FeedForwardInput,
+        DownInput,
+        FeedForwardResidual,
+    }
+
+    private sealed class TokenJob(ForwardPass pass) : RowJob
+    {
+        public TokenStep Step { get; set; }
+
+        public BitNetBlock Block { get; set; } = null!;
+
+        public int BlockIndex { get; set; }
+
+        public TernaryLinear? QuantizeFor { get; set; }
+
+        protected override void Run(int start, int end)
         {
-            _scales[t] = weight.Quantize(input.AsSpan(t * n, n), _quantized.AsSpan(t * n, n));
+            for (int t = start; t < end; t++)
+            {
+                pass.TokenStepFor(t);
+            }
         }
     }
 
