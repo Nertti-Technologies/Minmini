@@ -32,6 +32,23 @@ public sealed class ModelDownloadTests : IDisposable
         }
     }
 
+    // The tests' own cache folders are made owner-only, as Minmini makes its own: created with the process umask
+    // instead, they are group-writable where the umask is 002 (common on Linux desktops), and the folder guard
+    // (decision 45) rightly refuses them.
+    private void CreateCacheFolders()
+    {
+        string models = Path.GetDirectoryName(_cached)!;
+        if (OperatingSystem.IsWindows())
+        {
+            Directory.CreateDirectory(models);
+            return;
+        }
+
+        const UnixFileMode OwnerOnly = UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute;
+        Directory.CreateDirectory(_cache, OwnerOnly);
+        Directory.CreateDirectory(models, OwnerOnly);
+    }
+
     private ModelOptions Options(IProgress<ModelDownloadProgress>? progress = null, int? contextTokens = null) =>
         new() { CacheDirectory = _cache, DownloadProgress = progress, ContextTokens = contextTokens };
 
@@ -75,7 +92,7 @@ public sealed class ModelDownloadTests : IDisposable
     [Fact]
     public async Task A_cached_model_loads_without_the_network()
     {
-        Directory.CreateDirectory(Path.GetDirectoryName(_cached)!);
+        CreateCacheFolders();
         await File.WriteAllBytesAsync(_cached, _bytes, TestContext.Current.CancellationToken);
         var network = new FakeNetwork(_ => throw new InvalidOperationException("the network must not be used"));
         using TernaryModel model = await Load(network);
@@ -103,7 +120,7 @@ public sealed class ModelDownloadTests : IDisposable
     [Fact]
     public async Task A_damaged_cached_copy_is_deleted_and_reported()
     {
-        Directory.CreateDirectory(Path.GetDirectoryName(_cached)!);
+        CreateCacheFolders();
         byte[] damaged = (byte[])_bytes.Clone();
         damaged[^1] ^= 0x01;
         await File.WriteAllBytesAsync(_cached, damaged, TestContext.Current.CancellationToken);
@@ -117,7 +134,7 @@ public sealed class ModelDownloadTests : IDisposable
     [InlineData("bad magic")]
     public async Task A_cached_copy_that_no_longer_parses_is_deleted_and_downloaded_again(string damage)
     {
-        Directory.CreateDirectory(Path.GetDirectoryName(_cached)!);
+        CreateCacheFolders();
         byte[] damaged = damage switch
         {
             "truncated" => _bytes[..(_bytes.Length / 2)],
@@ -181,7 +198,7 @@ public sealed class ModelDownloadTests : IDisposable
     [Fact]
     public async Task Abandoned_partial_files_are_removed_before_a_download()
     {
-        Directory.CreateDirectory(Path.GetDirectoryName(_cached)!);
+        CreateCacheFolders();
         string abandoned = $"{_cached}.{Guid.NewGuid():N}.partial";
         string live = $"{_cached}.{Guid.NewGuid():N}.partial";
         await File.WriteAllBytesAsync(abandoned, [1, 2, 3], TestContext.Current.CancellationToken);
