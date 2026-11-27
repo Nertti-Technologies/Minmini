@@ -299,6 +299,18 @@ public sealed class CommandLineTests : IDisposable
         Assert.DoesNotContain("secret prompt text", report, StringComparison.Ordinal);
     }
 
+    // PB-T05: a tiny model's run of a few microseconds gives a speed wider than its column; it must not run into the next.
+    [Fact]
+    public void A_value_wider_than_its_column_stays_separate()
+    {
+        var report = new System.Text.StringBuilder();
+        CommandLine.Stat(report, "generation (tok/s)", [4998.33, 2806.62, 1153846.15], "0.00");
+        CommandLine.Stat(report, "first token (s)", [0.004, 0.003, 0.007], "0.000");
+        string[] rows = report.ToString().Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+        Assert.Equal(["generation", "(tok/s)", "4998.33", "2806.62", "1153846.15", "23028%"], rows[0].Split(' ', StringSplitOptions.RemoveEmptyEntries));
+        Assert.Equal("first token (s)                 0.004     0.003     0.007     100%", rows[1]);
+    }
+
     [Theory]
     [InlineData]
     [InlineData("launch")]

@@ -451,14 +451,15 @@ internal sealed class CommandLine(Func<ModelSource, ModelOptions, CancellationTo
         return report.ToString().TrimEnd();
     }
 
-    private static void Stat(System.Text.StringBuilder report, string label, IEnumerable<double> values, string format)
+    // One row of the bench table. Each value keeps a space before it however wide it is: a run of a few microseconds on
+    // a tiny model gives speeds of a million tokens a second, which once ran into the next column (PB-T05).
+    internal static void Stat(System.Text.StringBuilder report, string label, IEnumerable<double> values, string format)
     {
         double[] sorted = [.. values.Order()];
         double median = sorted.Length % 2 == 1 ? sorted[sorted.Length / 2] : (sorted[(sorted.Length / 2) - 1] + sorted[sorted.Length / 2]) / 2;
         double spread = median > 0 ? (sorted[^1] - sorted[0]) / median : 0;
-        report.AppendLine(string.Create(
-            CultureInfo.InvariantCulture,
-            $"{label,-27}{median.ToString(format, CultureInfo.InvariantCulture),10}{sorted[0].ToString(format, CultureInfo.InvariantCulture),10}{sorted[^1].ToString(format, CultureInfo.InvariantCulture),10}{spread.ToString("0%", CultureInfo.InvariantCulture),9}"));
+        static string Column(double value, string format, int width) => (" " + value.ToString(format, CultureInfo.InvariantCulture)).PadLeft(width);
+        report.AppendLine(CultureInfo.InvariantCulture, $"{label,-27}{Column(median, format, 10)}{Column(sorted[0], format, 10)}{Column(sorted[^1], format, 10)}{Column(spread, "0%", 9)}");
     }
 
     private async Task<Reply> GenerateAsync(TernaryModel model, IReadOnlyList<ChatTurn> turns, GenerationOptions options, bool write, bool ignoreEnd, CancellationToken cancellationToken)
