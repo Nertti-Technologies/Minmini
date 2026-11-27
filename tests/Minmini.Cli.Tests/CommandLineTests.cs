@@ -1,4 +1,5 @@
 using System.Security.Cryptography;
+using System.Text.RegularExpressions;
 using Minmini.Testing;
 using Minmini.Tokenizer;
 using Xunit;
@@ -268,10 +269,14 @@ public sealed class CommandLineTests : IDisposable
     [Fact]
     public async Task Bench_reports_median_min_max_and_spread()
     {
-        Assert.Equal(CommandLine.Success, await Run("bench", "-m", _path, "--runs", "3", "--warmup", "1", "--max-tokens", "4", "-p", "secret prompt text"));
+        int code = await Run("bench", "-m", _path, "--runs", "3", "--warmup", "1", "--max-tokens", "4", "-p", "secret prompt text");
         string report = _output.ToString();
+
+        // This test failed once in a full-suite run without saying why (PB-T05): show the whole output if it does again.
+        string shown = $"exit {code}\n--- stdout ---\n{report}\n--- stderr ---\n{_error}";
+        Assert.True(code == CommandLine.Success, shown);
         Assert.Contains("runs         3 measured, 1 warm-up discarded; greedy;", report, StringComparison.Ordinal);
-        Assert.Matches(@"generation \(tok/s\)\s+[\d.]+\s+[\d.]+\s+[\d.]+\s+\d+%", report);
+        Assert.True(Regex.IsMatch(report, @"generation \(tok/s\)\s+[\d.]+\s+[\d.]+\s+[\d.]+\s+\d+%"), shown);
         Assert.Contains("first token (s)", report, StringComparison.Ordinal);
         Assert.Contains("peak memory (MB)", report, StringComparison.Ordinal);
         Assert.Contains("fewer than 10 measured runs", report, StringComparison.Ordinal);
