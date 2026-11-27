@@ -4,7 +4,7 @@ A pure .NET library for running BitNet b1.58 (1.58-bit, ternary-weight) language
 
 *Minmini* (மின்மினி) is Tamil for firefly: small, running on almost no power, and still giving light.
 
-> **Status: in development, no phase gate passed yet.** Much of version 1 is implemented and tested on synthetic models, and it loads and runs the official model end to end. It has **not** yet passed the parity comparisons against the reference implementation that define correctness here, and the only kernel is the slow scalar one. No package is published. Treat everything below as pre-release: "implemented" means the code and its tests exist; "passed" is reserved for a phase whose gate has passed.
+> **Status: in development; the gates for Phases 0 to 3 passed on 27 Nov 2026.** Minmini runs the official model end to end and passes the parity comparisons against the reference implementation and the full-precision weights that define correctness here, with ARM64 NEON and x86 AVX2 kernels equal to the scalar kernel bit for bit. Phase 4 (developer experience) is implemented but its gate has not passed, no package is published, and no speed figures are published until the Phase B benchmarks. "Implemented" means the code and its tests exist; "passed" is reserved for a phase whose gate has passed.
 
 ## Contents
 
@@ -34,11 +34,12 @@ A pure .NET library for running BitNet b1.58 (1.58-bit, ternary-weight) language
 
 | Phase | Delivers | State | Gate |
 | --- | --- | --- | --- |
-| 0. Foundations | Solution skeleton, CI on four platforms, licence checks, golden test data | Implemented, except the golden test data from the reference implementation | Not passed |
-| 1. Spike | GGUF reader, scalar kernel, first token matching the reference | Implemented and reviewed; the first-token comparison waits for the golden data | Not passed |
-| 2. Correctness | Tokenizer, KV cache, sampler, generation loop, full parity harness | Implemented and reviewed; the parity runs wait for the golden data | Not passed |
-| 3. Speed | NEON and AVX2 kernels equal to scalar, threading, published benchmarks | Not started | Not passed |
-| 4. Developer experience | Model download, `IChatClient` adapter, CLI, prerelease package | Download, adapter and CLI implemented ahead of order; documentation, package and clean-machine test open | Not passed |
+| 0. Foundations | Solution skeleton, four-platform test runs, licence checks, golden test data | Complete | Passed 27 Nov 2026 |
+| 1. Spike | GGUF reader, scalar kernel, first token matching the reference | Complete: first token matches the reference on all 10 golden prompts | Passed 27 Nov 2026 |
+| 2. Correctness | Tokenizer, KV cache, sampler, generation loop, full parity harness | Complete: comparisons 2 and 3 pass with measured tolerances; tokenizer matches the official one on the test corpus | Passed 27 Nov 2026 |
+| 3. Speed | NEON and AVX2 kernels equal to scalar, threading, batched prompt processing | Complete: every SIMD kernel equals the scalar kernel bit for bit on all four platforms | Passed 27 Nov 2026 |
+| 4. Developer experience | Model download, `IChatClient` adapter, CLI, prerelease package | Implemented, reviewed and clean-machine tested on Windows, macOS and Linux; the prerelease publish is open | Not passed |
+| B. Benchmarking | The benchmark report under the project's method, and tuning taken from it | Tools built (`minmini bench`, `bench --kernels`); measurements not started | Not passed |
 
 A phase is complete only after a code review, a security review, fixes for their findings, and a gate of automated and manual checks, including the parity comparisons in [Verification](#verification). Packages stay prerelease until all five gates have passed.
 
@@ -90,7 +91,7 @@ graph TD
 | --- | --- | --- | --- |
 | `Minmini.Gguf` | Parses and validates model files; reads tensors with positioned reads | `IModelFile` (internal), `MinminiException` | Implemented |
 | `Minmini.Tokenizer` | Byte-pair tokenizer and chat format, built from file metadata | `ModelTokenizer` | Implemented |
-| `Minmini.Kernels` | Ternary matrix products: scalar now; ARM64 NEON and x86 AVX2 in Phase 3 | `ITernaryKernel` (internal) | Scalar implemented |
+| `Minmini.Kernels` | Ternary matrix products (scalar, ARM64 NEON, x86 AVX2) and the half-precision output head | `ITernaryKernel`, `IHalfMatrixKernel` (internal) | Implemented |
 | `Minmini.Core` | Forward pass, KV cache, sampler, generation loop, model download and cache | `TernaryModel` | Implemented |
 | `Minmini.Extensions.AI` | `IChatClient` adapter and dependency-injection registration | extension methods | Implemented |
 | `Minmini.Cli` | `run`, `verify` and `bench` commands | command line | Implemented |
@@ -119,17 +120,20 @@ Generating one token follows the standard decoder-only transformer path, with te
 5. **Output.** A final normalisation and a projection through the embedding table produce logits over the vocabulary.
 6. **Sample.** The sampler picks the next token: greedy at temperature 0, otherwise top-k, softmax at the temperature, then top-p, with an optional repetition penalty and a seed for reproducibility. Ties always go to the lower token ID, so a seed gives the same tokens on every platform. The repetition penalty looks at text tokens only, so the prompt's control tokens do not make ending a reply less likely.
 
+Prompt tokens are processed in batches of up to 16: each weight row is read once per batch instead of once per token, and every value is computed exactly as it would be for that token alone, so the logits are identical to one-at-a-time processing. Matrix products are split by rows across dedicated worker threads, which spin briefly between products before sleeping; the split never changes a row's arithmetic, so the results are the same on any thread count.
+
 The loop repeats until the model produces any control token (which is never returned as text), the token limit, or cancellation. If the context fills during a reply, every token so far is delivered and then MN4002 is raised.
 
 ## Kernels
 
 The kernel is the only performance-critical component: it computes `y = W·x` where `W` is ternary and `x` is a vector of 8-bit activations.
 
-- **Format.** The supported weight format is I2_S, which packs each ternary weight into 2 bits alongside a per-tensor scale. Every 2-bit code is validated once when the model loads. The exact bit layout will be documented here when the Phase 1 gate confirms it against the reference.
-- **Scalar kernel (implemented).** A straightforward loop with an exact 32-bit integer accumulator, whose worst-case bound is stated in the code and tested at that bound. It is the specification for every other kernel and the permanent fallback. It is slow; it exists to be right.
-- **SIMD kernels (Phase 3).** ARM64 NEON first, then x86 AVX2, written with `System.Runtime.Intrinsics`.
-- **Exact equality.** The arithmetic is integer, so there is no rounding tolerance: a SIMD kernel must return bit-for-bit the same result as the scalar kernel for all inputs, including maximum activation values and lengths that are not a multiple of the vector width.
-- **Selection (Phase 3).** CPU features will be detected once when a model loads, and the chosen kernel is reported in `ModelInfo.Kernel`. CPUs with neither NEON nor AVX2 use the scalar kernel.
+- **Format (confirmed at the Phase 1 gate against the reference's golden data).** I2_S stores 2 bits per weight in blocks of 128 weights per 32 bytes, rows back to back, followed by one 32-byte block whose first 4 bytes are the tensor's single float32 scale (the other 28 bytes are undefined). Within a block, byte *k* holds weights *k* (bits 7-6), *k* + 32 (bits 5-4), *k* + 64 (bits 3-2) and *k* + 96 (bits 1-0). Codes 0, 1 and 2 mean -1, 0 and +1; code 3 is never written, so every code is checked once at load and a 3 is refused as corrupt data (MN1010). A weight's value is its ternary digit times the scale, which must be finite, positive and at most the largest half-precision value.
+- **Embedding and output head.** The token embedding `token_embd.weight` is F16 (half precision), 128,256 rows of 2,560 values in the official model, and it is not ternary. The output projection is tied to it: logits are the final hidden state times the embedding rows, computed by the head kernel in float with a fixed summation order, so the logits are identical on every CPU and thread count.
+- **Scalar kernel.** A straightforward loop with an exact 32-bit integer accumulator, whose worst-case bound is stated in the code and tested at that bound. It is the specification for every other kernel and the permanent fallback.
+- **SIMD kernels.** `neon-dot` (ARM64 with the SDOT instruction), `neon` (ARM64 without it) and `avx2` (x86-64), written with `System.Runtime.Intrinsics`, plus batched forms that multiply several prompt tokens against each weight row at once. The output head runs on 128-bit vectors (`vector128`), with `scalar` as its fallback.
+- **Exact equality.** The ternary arithmetic is integer, so there is no rounding tolerance: every SIMD kernel returns bit for bit the same result as the scalar kernel, tested at maximum activation values, at the accumulator bound, at lengths that are not a multiple of the vector width and at batch sizes 1 to 16 and beyond. The head kernels are checked by their float bits against the scalar head.
+- **Selection.** CPU features are detected once when a model loads, the fastest kernel the CPU supports is chosen, and its name is reported in `ModelInfo.Kernel` (and by the CLI). CPUs with neither NEON nor AVX2 use the scalar kernel.
 
 Lookup-table kernels (TL1, TL2) are not part of version 1.
 
@@ -163,10 +167,23 @@ The supported model is the official BitNet b1.58 2B4T GGUF, `microsoft/bitnet-b1
 Correctness is defined by three independent comparisons, which must pass on every supported platform before a release:
 
 1. **SIMD against scalar.** Exact equality of kernel outputs (Phase 3).
-2. **Minmini against the reference implementation.** For fixed prompts with greedy decoding, the token sequences must be identical, and logits must agree within a stated tolerance.
+2. **Minmini against the reference implementation.** For fixed prompts with greedy decoding, the token sequences must be identical up to any step where the reference itself is at a near-tie, and the logits after the prompt must agree within stated tolerances.
 3. **Minmini against the model's bf16 weights.** Logits are compared with an independent implementation run from the published bf16 weights, which catches an error that two ternary implementations might share.
 
-The harnesses for comparisons 2 and 3 exist. The golden data they compare against is captured from the reference implementation on a separate machine and kept outside the repository; until it is captured, those tests are skipped, and **a skipped parity test does not count as a pass at a gate**. The tolerances in the harness are estimates until they are replaced with measured values at the Phase 2 gate.
+**Golden data.** Ten prompts in several languages, captured from a pinned build of the reference implementation (June 2025; builds from November 2025 on produce wrong output for this model) on an x86 AVX2 machine, and from the published bf16 weights on a GPU. It is kept outside the repository; without it those tests are skipped, and **a skipped parity test does not count as a pass at a gate**.
+
+**Tolerances, measured on that data.** The reference does not agree with itself exactly: its batched and one-token-at-a-time decodes differ in the margin between the top two logits by up to 0.41 at the 99th percentile, and pick different tokens at 6 of 320 greedy steps. So:
+
+| Check | Rule | Measured |
+| --- | --- | --- |
+| First token | Same as the reference | 10 of 10 prompts |
+| Greedy sequence | Identical; a difference is excused only where the reference's own top-two margin is below 0.5 | 7 of 10 identical over 32 tokens; 3 differ, at reference margins 0.21, 0.001 and 0.05 |
+| Logits after the prompt | Same top token, cosine at least 0.95, largest difference at most 2.5 | Worst cosine 0.964, worst difference 1.81 |
+| Against bf16 | Minmini's correlation with the bf16 logits at most 0.05 below the reference's | Largest gap 0.037; 0.004 or less on 9 of 10 prompts |
+
+Each limit is an estimate set just beyond the measured worst case. Every check is written as the condition that must hold, so a NaN or a missing value fails rather than passes.
+
+At the gates for Phases 0 to 3, the parity comparisons passed on macOS ARM64 (Apple M3 Max), Linux x64 (Intel i5-10400) and Windows x64 (Intel i7-9750H), and the whole test suite passed on those and on Linux ARM64, all on the same commit.
 
 What is tested today, on synthetic models built in the tests:
 
@@ -177,7 +194,7 @@ What is tested today, on synthetic models built in the tests:
 - The `IChatClient` adapter and the command-line tool, in process.
 - That the catalogue of error codes never changes meaning, and that project dependencies follow the architecture.
 
-Continuous integration runs every test on both target frameworks on Windows x64, Linux x64 and Linux ARM64 for every push, and checks that no private file, model file or secret is tracked and that the third-party notices are current. macOS ARM64 joins in runs started by hand, and every phase gate requires a run that is green on all four platforms.
+Every phase gate requires every test, on both target frameworks, to pass on all four platforms on the gate commit: macOS ARM64, Linux x64, Linux ARM64 and Windows x64. These runs are made on the project's own machines (Linux ARM64 in a container) and recorded per machine. A local gate script also checks that no private file, model file or secret is tracked, that no competitor is named, that the third-party notices are current, and that the packages have their planned shape. The repository also carries a CI workflow for the same checks.
 
 ## Security model
 
@@ -262,7 +279,7 @@ Several generations can run at once on one model; each holds a worker thread and
 $ minmini run -m microsoft/bitnet-b1.58-2B-4T-gguf -p "What is the capital of France? Answer in one word." --temperature 0
 model     BitNet b1.58 2B4T   format I2_S   context 4096 tokens
 verify    sha256 ok   metadata ok
-kernel    scalar
+kernel    neon-dot   threads 16
 Paris
 
 output    1 token    … s   (first token after … s)
@@ -277,7 +294,8 @@ error MN1007: metadata key 'general.architecture' is missing. The file is not a 
 | --- | --- |
 | `run -m <model> -p <prompt>` | Generates a reply. Options: `--system`, `--max-tokens`, `--temperature`, `--top-k`, `--top-p`, `--seed`, `--context`, `--threads`, `--cache`, `-q`/`--quiet`. |
 | `verify -m <model>` | Checks a model completely: structure, metadata, every tensor and the SHA-256. Downloads a hub model first if it is not cached. |
-| `bench -m <model>` | Times greedy generation following the project's benchmark method: warm-up runs discarded, then median, min, max and spread of time to first token, prompt speed, generation speed and peak memory, with the machine, thread count and command line. Options: `--prompt`, `--max-tokens`, `--runs` (default 10), `--warmup` (default 1), `--threads` (a list such as `1,12,16` gives one report per count; greedy output must match across them). Prompt speed is prompt tokens over the time to the first reply token. Kernel speed is not measured yet. |
+| `bench -m <model>` | Times greedy generation following the project's benchmark method: warm-up runs discarded, then median, min, max and spread of time to first token, prompt speed, generation speed and peak memory, with the machine, thread count and command line. Options: `--prompt`, `--max-tokens`, `--runs` (default 10), `--warmup` (default 1), `--threads` (a list such as `1,12,16` gives one report per count; greedy output must match across them). Prompt speed is prompt tokens over the time to the first reply token. The report names neither the prompt nor local paths, so it can be shared. |
+| `bench --kernels` | Times each kernel alone, with no model: ns per matrix-vector product on the official model's four ternary shapes and on the 128,256 x 2,560 output head, for every kernel this CPU runs, at 1 thread and all logical processors (or `--threads`). Synthetic fixed-seed inputs; every setup is checked equal to the scalar kernel on one thread (the head by its float bits), and a mismatch fails the run. Needs about 0.7 GB for the head. |
 
 `-m` takes a file path or a hub repository; an existing file always wins. Exit codes: 0 success, 1 a Minmini error (its code is printed), 64 a wrong command line, 130 cancelled.
 
@@ -318,9 +336,9 @@ MN3xxx is reserved for the Phase 3 kernels.
 
 | | Version 1 target | Today |
 | --- | --- | --- |
-| Frameworks | .NET 10, .NET 11 | Both, tested in CI |
+| Frameworks | .NET 10, .NET 11 | Both, tested at every gate |
 | Operating systems | Windows, Linux, macOS | Tests green on Windows x64, Linux x64, Linux ARM64 and macOS ARM64 |
-| CPU, optimised | ARM64 with NEON; x86-64 with AVX2 | Not yet (Phase 3) |
+| CPU, optimised | ARM64 with NEON; x86-64 with AVX2 | `neon-dot`, `neon` and `avx2` kernels, equal to scalar bit for bit |
 | CPU, fallback | Any CPU .NET supports, using the scalar kernel | Scalar kernel on all platforms |
 | GPU, NPU | Not supported | Not supported |
 
@@ -328,9 +346,8 @@ MN3xxx is reserved for the Phase 3 kernels.
 
 Version 1 is the five phases in [Project status](#project-status). Next:
 
-- Capture the golden data from the reference implementation and run the parity comparisons; pass the gates for Phases 0 to 2.
-- Phase 3: NEON and AVX2 kernels equal to scalar, multi-threaded matrix products, faster prompt processing, and published benchmarks.
-- Phase 4: documentation, package metadata and the first prerelease, and a clean-machine test on Windows, macOS and Linux.
+- Phase 4: the first prerelease package on nuget.org, then the Phase 4 gate.
+- Phase B: the benchmark report on the project's eight machines under its published method, and the tuning taken from it (default thread count, rows per thread, prompt batch size).
 
 Candidates for later releases, each subject to its own design decision:
 
@@ -353,8 +370,9 @@ Candidates for later releases, each subject to its own design decision:
 
 Of Minmini today:
 
-- **Correctness is not yet proven.** The parity comparisons against the reference have not run. Output on the official model looks right in manual checks, but that is not the standard this project uses.
-- **Slow.** Only the scalar kernel exists and prompts are processed one position at a time. Matrix products are split across threads (Phase 3 work, not yet gated or benchmarked). No speed figures are published until Phase 3 benchmarks them properly.
+- **Parity is within tolerances, not exact.** Greedy output can differ from the reference where the reference is itself at a near-tie (3 of the 10 golden prompts, see [Verification](#verification)); after such a step the two continuations differ. The near-tie rule excuses whichever token Minmini picks there.
+- **No speed figures yet.** The kernels and threading are in place, but nothing is claimed about speed until the Phase B benchmark report. Untuned defaults: the thread count includes efficiency cores, and the rows per thread and prompt batch size are estimates.
+- **Linux ARM64 has no real-model parity run.** Its full test suite passes, including the kernel equality tests; the parity comparisons run on the other three platforms.
 - **No package yet.** Build from source.
 
 Of the model:
@@ -364,7 +382,7 @@ Minmini is a runtime; it cannot make a small model smarter. The official 2B mode
 ## Building from source
 
 ```text
-git clone https://github.com/Nerttiyana-Technologies/Minmini.git
+git clone https://github.com/Nertti-Technologies/Minmini.git
 cd Minmini
 dotnet build
 dotnet test
