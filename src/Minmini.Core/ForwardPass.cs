@@ -251,10 +251,9 @@ internal sealed class ForwardPass
         return (int)Math.Clamp((minimumWork + rowWork - 1) / rowWork, 1, int.MaxValue);
     }
 
-    // One token's attention for one head over the first length positions of the cache. Bit for bit the order of the
-    // single-threaded version: Half rounding of the query and the probabilities, the score sum over d, and for each output
-    // element a sum over j in position order starting from zero. Only the loop nest of the value sum is swapped, so the
-    // values are read row by row; each output element still adds the same terms in the same order (PB-T04).
+    // One token's attention for one head over the first length positions of the cache, through the head kernel
+    // (decision 62): the scores in its 32-lane order over keys one cache width apart, the value sum element by element,
+    // in position order from zero. Half rounding of the query and of the probabilities as before (prep notes §8).
     private void AttendHead(ReadOnlySpan<Half> keys, ReadOnlySpan<Half> values, int t, int h, AttentionScratch scratch)
     {
         int length = Position + t + 1;
@@ -267,16 +266,10 @@ internal sealed class ForwardPass
         }
 
         Span<float> scores = scratch.Scores(length, _cache.Capacity);
+        _head.MultiplyRows(keys.Slice(kvOffset, ((length - 1) * _kvWidth) + _headDimension), _kvWidth, queryHalf, scores);
         for (int j = 0; j < length; j++)
         {
-            ReadOnlySpan<Half> key = keys.Slice((j * _kvWidth) + kvOffset, _headDimension);
-            float dot = 0;
-            for (int d = 0; d < _headDimension; d++)
-            {
-                dot += queryHalf[d] * (float)key[d];
-            }
-
-            scores[j] = dot * _attentionScale;
+            scores[j] *= _attentionScale;
         }
 
         TransformerMath.Softmax(scores);
@@ -284,12 +277,7 @@ internal sealed class ForwardPass
         output.Clear();
         for (int j = 0; j < length; j++)
         {
-            float probability = (float)(Half)scores[j];
-            ReadOnlySpan<Half> value = values.Slice((j * _kvWidth) + kvOffset, _headDimension);
-            for (int d = 0; d < _headDimension; d++)
-            {
-                output[d] += probability * (float)value[d];
-            }
+            _head.AccumulateScaled(values.Slice((j * _kvWidth) + kvOffset, _headDimension), (float)(Half)scores[j], output);
         }
     }
 

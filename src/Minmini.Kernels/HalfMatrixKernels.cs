@@ -5,8 +5,8 @@ using System.Runtime.Intrinsics;
 namespace Minmini.Kernels;
 
 /// <summary>
-/// Multiplies half-precision weight rows by float activations: the output head, whose weights are the tied token
-/// embedding (decision 51). Float sums depend on their order, so the order is part of this contract and every
+/// Multiplies half-precision rows by float activations: the output head, whose weights are the tied token embedding
+/// (decision 51), and attention's scores and value sums over the half-precision key/value cache (decision 62). Float sums depend on their order, so the order is part of this contract and every
 /// implementation follows it exactly, making the results bit-identical on every CPU:
 /// element i of a row is added to lane i mod <see cref="Lanes"/>, each product and each sum rounded to float on its own
 /// (no fused multiply-add); then the lanes combine as (l + l[16]) for l in 0..15, then (l + l[8]) for 0..7, then
@@ -26,6 +26,27 @@ internal interface IHalfMatrixKernel
     /// <param name="x">The activations; their length is the row length.</param>
     /// <param name="output">Receives one sum per row.</param>
     void MultiplyRows(ReadOnlySpan<Half> rows, ReadOnlySpan<float> x, Span<float> output);
+
+    /// <summary>
+    /// As <see cref="MultiplyRows(ReadOnlySpan{Half}, ReadOnlySpan{float}, Span{float})"/>, with row r starting at
+    /// <c>r * stride</c>: one key/value head's keys, which sit one cache width apart (decision 62). Same order, same bits.
+    /// </summary>
+    /// <param name="rows">Row r is rows[(r * stride)..][..x.Length]; at least (rows - 1) * stride + x.Length values.
+    /// Results are bit-identical across implementations for finite values (a NaN's sign may differ, as for the head).</param>
+    /// <param name="stride">Distance between row starts, at least x.Length.</param>
+    /// <param name="x">The activations; their length is the row length.</param>
+    /// <param name="output">Receives one sum per row.</param>
+    void MultiplyRows(ReadOnlySpan<Half> rows, int stride, ReadOnlySpan<float> x, Span<float> output);
+
+    /// <summary>
+    /// output[d] = output[d] + scale * row[d] for every d, the product and the sum each rounded to float on its own:
+    /// attention's value sum, one cache row at a time (decision 62). Element-wise, so every implementation gives the
+    /// bits of that expression.
+    /// </summary>
+    /// <param name="row">One value row; its length is the output's.</param>
+    /// <param name="scale">The row's attention probability.</param>
+    /// <param name="output">The running sums, updated in place.</param>
+    void AccumulateScaled(ReadOnlySpan<Half> row, float scale, Span<float> output);
 }
 
 /// <summary>Shared argument checks, so both implementations reject the same inputs.</summary>
@@ -43,6 +64,32 @@ internal static class HalfMatrixArguments
             throw new ArgumentException($"{rowCount} rows of {x.Length} values need {(long)rowCount * x.Length} values, not {rows.Length}.", nameof(rows));
         }
     }
+
+    public static void Check(ReadOnlySpan<Half> rows, int stride, ReadOnlySpan<float> x, int rowCount)
+    {
+        if (x.IsEmpty)
+        {
+            throw new ArgumentException("The row length must be positive.", nameof(x));
+        }
+
+        ArgumentOutOfRangeException.ThrowIfLessThan(stride, x.Length);
+
+        // In long arithmetic: rows and stride come from the cache's shape, which Minmini.Gguf caps, but the check must
+        // not wrap whatever its inputs.
+        long needed = rowCount == 0 ? 0 : ((long)(rowCount - 1) * stride) + x.Length;
+        if (rows.Length < needed)
+        {
+            throw new ArgumentException($"{rowCount} rows of {x.Length} values, {stride} apart, need {needed} values, not {rows.Length}.", nameof(rows));
+        }
+    }
+
+    public static void Check(ReadOnlySpan<Half> row, ReadOnlySpan<float> output)
+    {
+        if (row.Length != output.Length)
+        {
+            throw new ArgumentException($"A row of {row.Length} values cannot update {output.Length} sums.", nameof(row));
+        }
+    }
 }
 
 /// <summary>
@@ -58,10 +105,32 @@ internal sealed class ScalarHalfMatrixKernel : IHalfMatrixKernel
     public void MultiplyRows(ReadOnlySpan<Half> rows, ReadOnlySpan<float> x, Span<float> output)
     {
         HalfMatrixArguments.Check(rows, x, output.Length);
+        Rows(rows, x.Length, x, output);
+    }
+
+    /// <inheritdoc />
+    public void MultiplyRows(ReadOnlySpan<Half> rows, int stride, ReadOnlySpan<float> x, Span<float> output)
+    {
+        HalfMatrixArguments.Check(rows, stride, x, output.Length);
+        Rows(rows, stride, x, output);
+    }
+
+    /// <inheritdoc />
+    public void AccumulateScaled(ReadOnlySpan<Half> row, float scale, Span<float> output)
+    {
+        HalfMatrixArguments.Check(row, output);
+        for (int d = 0; d < row.Length; d++)
+        {
+            output[d] += scale * (float)row[d];
+        }
+    }
+
+    private static void Rows(ReadOnlySpan<Half> rows, int stride, ReadOnlySpan<float> x, Span<float> output)
+    {
         Span<float> lanes = stackalloc float[IHalfMatrixKernel.Lanes];
         for (int r = 0; r < output.Length; r++)
         {
-            ReadOnlySpan<Half> row = rows.Slice(r * x.Length, x.Length);
+            ReadOnlySpan<Half> row = rows.Slice(r * stride, x.Length);
             lanes.Clear();
             for (int i = 0; i < x.Length; i++)
             {
@@ -95,7 +164,8 @@ internal sealed class ScalarHalfMatrixKernel : IHalfMatrixKernel
 /// Couples to: Vector128 hardware acceleration in System.Runtime.Intrinsics (ADR-002 allows intrinsics only in this
 /// project) and the lane order in <see cref="IHalfMatrixKernel"/>: eight 4-lane accumulators are lanes 0-3, 4-7, ...,
 /// 28-31, and their combination below is the scalar tree written for vectors. Why: the head is about 328 million
-/// multiply-adds per token for the official model, the largest single cost once the ternary products use SIMD.
+/// multiply-adds per token for the official model, the largest single cost once the ternary products use SIMD; and
+/// attention, over the half-precision cache, grows with the context until it is larger still (decision 62).
 /// Without the scalar fallback: a CPU or runtime without accelerated vectors would have no head kernel.
 /// <para>
 /// Half to float, exactly and without ever forming a subnormal float, so neither a CPU's slow path for subnormal
@@ -116,10 +186,45 @@ internal sealed class VectorHalfMatrixKernel : IHalfMatrixKernel
     public void MultiplyRows(ReadOnlySpan<Half> rows, ReadOnlySpan<float> x, Span<float> output)
     {
         HalfMatrixArguments.Check(rows, x, output.Length);
+        Rows(rows, x.Length, x, output);
+    }
+
+    /// <inheritdoc />
+    public void MultiplyRows(ReadOnlySpan<Half> rows, int stride, ReadOnlySpan<float> x, Span<float> output)
+    {
+        HalfMatrixArguments.Check(rows, stride, x, output.Length);
+        Rows(rows, stride, x, output);
+    }
+
+    /// <inheritdoc />
+    [MethodImpl(MethodImplOptions.AggressiveOptimization)]
+    public void AccumulateScaled(ReadOnlySpan<Half> row, float scale, Span<float> output)
+    {
+        HalfMatrixArguments.Check(row, output);
+        ReadOnlySpan<ushort> bits = MemoryMarshal.Cast<Half, ushort>(row);
+        ref ushort w = ref MemoryMarshal.GetReference(bits);
+        ref float o = ref MemoryMarshal.GetReference(output);
+        Vector128<float> s = Vector128.Create(scale);
+        int whole = row.Length - (row.Length % 8);
+        for (int d = 0; d < whole; d += 8)
+        {
+            Vector128<ushort> h = Vector128.LoadUnsafe(ref w, (nuint)d);
+            (Vector128.LoadUnsafe(ref o, (nuint)d) + (s * ToSingle(Vector128.WidenLower(h)))).StoreUnsafe(ref o, (nuint)d);
+            (Vector128.LoadUnsafe(ref o, (nuint)(d + 4)) + (s * ToSingle(Vector128.WidenUpper(h)))).StoreUnsafe(ref o, (nuint)(d + 4));
+        }
+
+        for (int d = whole; d < row.Length; d++)
+        {
+            output[d] += scale * (float)row[d];
+        }
+    }
+
+    private static void Rows(ReadOnlySpan<Half> rows, int stride, ReadOnlySpan<float> x, Span<float> output)
+    {
         ReadOnlySpan<ushort> bits = MemoryMarshal.Cast<Half, ushort>(rows);
         for (int r = 0; r < output.Length; r++)
         {
-            output[r] = Row(bits.Slice(r * x.Length, x.Length), x);
+            output[r] = Row(bits.Slice(r * stride, x.Length), x);
         }
     }
 

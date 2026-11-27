@@ -375,6 +375,12 @@ public sealed class KernelBenchmarkTests
             _scalar.MultiplyRows(rows, x, output);
             output[^1] = -output[^1];
         }
+
+        public void MultiplyRows(ReadOnlySpan<Half> rows, int stride, ReadOnlySpan<float> x, Span<float> output) =>
+            _scalar.MultiplyRows(rows, stride, x, output);
+
+        public void AccumulateScaled(ReadOnlySpan<Half> row, float scale, Span<float> output) =>
+            _scalar.AccumulateScaled(row, scale, output);
     }
 
     [Theory]
