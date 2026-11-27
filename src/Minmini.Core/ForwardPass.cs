@@ -5,8 +5,8 @@ namespace Minmini;
 
 /// <summary>
 /// The forward pass of one sequence over a <see cref="KeyValueCache"/> of earlier positions: one token at a time, or a
-/// batch of prompt tokens at once (decision 52). Not thread-safe: one instance per sequence. The ternary products and
-/// the output head are split by rows across <see cref="RowWorkers"/>; the results do not depend on the thread count
+/// batch of prompt tokens at once (decision 52). Not thread-safe: one instance per sequence. The ternary products, the
+/// output head and attention (by token and head, PB-T04) are split by rows across <see cref="RowWorkers"/>; the results do not depend on the thread count
 /// (P3-T05) or on the batch size: every float step is per token and in the same order either way.
 /// </summary>
 /// <remarks>Order of operations: prep notes §8. Half-precision rounding of the cache, of the query and of the
@@ -34,10 +34,7 @@ internal sealed class ForwardPass
     // Scratch space, sized once for MaxBatch tokens; token t's vector of length n is [t * n, (t + 1) * n).
     private readonly float[] _x, _normed, _q, _k, _v, _attention, _attentionNormed, _projected;
     private readonly float[] _gate, _up, _ffnNormed, _logits;
-    private readonly Half[] _queryHalf;
     private readonly float[] _ropeCos, _ropeSin;
-    private float[] _scores;
-    private Half[] _probabilities;
     private readonly sbyte[] _quantized;
     private readonly float[] _scales;
     private int _quantizedInputs;
@@ -47,6 +44,7 @@ internal sealed class ForwardPass
     private readonly RowWorkers _workers;
     private readonly LinearJob _linear;
     private readonly LogitsJob _logitsJob;
+    private readonly AttentionJob _attentionJob;
 
     /// <param name="weights">The model.</param>
     /// <param name="kernel">The ternary kernel.</param>
@@ -86,9 +84,6 @@ internal sealed class ForwardPass
         _gate = new float[n * ff];
         _up = new float[n * ff];
         _ffnNormed = new float[n * ff];
-        _scores = new float[_cache.Capacity];
-        _probabilities = new Half[_cache.Capacity];
-        _queryHalf = new Half[_headDimension];
         _ropeCos = new float[n * (_p.RopeDimensionCount / 2)];
         _ropeSin = new float[n * (_p.RopeDimensionCount / 2)];
         _logits = new float[_p.VocabularySize];
@@ -99,6 +94,7 @@ internal sealed class ForwardPass
         _workers = workers ?? RowWorkers.Single;
         _linear = new LinearJob(this);
         _logitsJob = new LogitsJob(this);
+        _attentionJob = new AttentionJob(this);
     }
 
     /// <summary>Number of tokens processed so far; the position of the next token.</summary>
@@ -172,11 +168,6 @@ internal sealed class ForwardPass
 
         _tokens = tokens.Length;
         _cache.Reserve(_tokens);
-        if (_scores.Length < _cache.Capacity)
-        {
-            _scores = new float[_cache.Capacity];
-            _probabilities = new Half[_cache.Capacity];
-        }
 
         int e = _p.EmbeddingLength, half = _p.RopeDimensionCount / 2;
         for (int t = 0; t < _tokens; t++)
@@ -232,12 +223,12 @@ internal sealed class ForwardPass
         }
 
         // Every key and value of the batch is written before any token attends, so token t sees positions up to its
-        // own, exactly as when tokens come one at a time.
-        ReadOnlySpan<Half> keys = _cache.Keys(blockIndex);
-        ReadOnlySpan<Half> values = _cache.Values(blockIndex);
+        // own, exactly as when tokens come one at a time. Each (token, head) pair is one row for the workers (PB-T04):
+        // pairs never combine, so the result does not depend on the thread count.
+        _attentionJob.Block = blockIndex;
+        _workers.Run(_attentionJob, _tokens * _p.HeadCount, AttentionMinimumRows());
         for (int t = 0; t < _tokens; t++)
         {
-            Attend(keys, values, _q.AsSpan(t * e, e), Position + t + 1, _attention.AsSpan(t * e, e));
             TransformerMath.RmsNorm(_attention.AsSpan(t * e, e), block.AttentionSubNorm, _p.RmsNormEpsilon, _attentionNormed.AsSpan(t * e, e));
         }
 
@@ -248,48 +239,89 @@ internal sealed class ForwardPass
         }
     }
 
-    // One token's attention over the first length positions of the cache.
-    private void Attend(ReadOnlySpan<Half> keys, ReadOnlySpan<Half> values, Span<float> q, int length, Span<float> attention)
+    // Fewest (token, head) rows per chunk, so a chunk carries about as much work as the workers' minimum rows of an
+    // embedding-wide ternary product: one row there is EmbeddingLength multiply-adds, one attention row about
+    // 2 x length x head dimension (scores, then the value sum). With the defaults, a 20-position generation step stays on
+    // one thread and a 466-token prompt splits two rows per chunk. An estimate, like DefaultMinimumRows.
+    private int AttentionMinimumRows()
     {
-        for (int h = 0; h < _p.HeadCount; h++)
+        long rowWork = 2L * (Position + _tokens) * _headDimension;
+        long minimumWork = (long)_workers.MinimumRows * _p.EmbeddingLength;
+        return (int)Math.Clamp((minimumWork + rowWork - 1) / rowWork, 1, int.MaxValue);
+    }
+
+    // One token's attention for one head over the first length positions of the cache. Bit for bit the order of the
+    // single-threaded version: Half rounding of the query and the probabilities, the score sum over d, and for each output
+    // element a sum over j in position order starting from zero. Only the loop nest of the value sum is swapped, so the
+    // values are read row by row; each output element still adds the same terms in the same order (PB-T04).
+    private void AttendHead(ReadOnlySpan<Half> keys, ReadOnlySpan<Half> values, int t, int h, AttentionScratch scratch)
+    {
+        int length = Position + t + 1;
+        int kvOffset = h / _queriesPerKvHead * _headDimension;
+        ReadOnlySpan<float> query = _q.AsSpan((t * _p.EmbeddingLength) + (h * _headDimension), _headDimension);
+        Span<float> queryHalf = scratch.Query(_headDimension);
+        for (int d = 0; d < _headDimension; d++)
         {
-            int kvOffset = h / _queriesPerKvHead * _headDimension;
-            Span<float> query = q.Slice(h * _headDimension, _headDimension);
+            queryHalf[d] = (float)(Half)query[d];
+        }
+
+        Span<float> scores = scratch.Scores(length);
+        for (int j = 0; j < length; j++)
+        {
+            ReadOnlySpan<Half> key = keys.Slice((j * _kvWidth) + kvOffset, _headDimension);
+            float dot = 0;
             for (int d = 0; d < _headDimension; d++)
             {
-                _queryHalf[d] = (Half)query[d];
+                dot += queryHalf[d] * (float)key[d];
             }
 
-            Span<float> scores = _scores.AsSpan(0, length);
-            for (int j = 0; j < length; j++)
-            {
-                ReadOnlySpan<Half> key = keys.Slice((j * _kvWidth) + kvOffset, _headDimension);
-                float dot = 0;
-                for (int d = 0; d < _headDimension; d++)
-                {
-                    dot += (float)_queryHalf[d] * (float)key[d];
-                }
+            scores[j] = dot * _attentionScale;
+        }
 
-                scores[j] = dot * _attentionScale;
-            }
-
-            TransformerMath.Softmax(scores);
-            for (int j = 0; j < length; j++)
-            {
-                _probabilities[j] = (Half)scores[j];
-            }
-
-            Span<float> output = attention.Slice(h * _headDimension, _headDimension);
+        TransformerMath.Softmax(scores);
+        Span<float> output = _attention.AsSpan((t * _p.EmbeddingLength) + (h * _headDimension), _headDimension);
+        output.Clear();
+        for (int j = 0; j < length; j++)
+        {
+            float probability = (float)(Half)scores[j];
+            ReadOnlySpan<Half> value = values.Slice((j * _kvWidth) + kvOffset, _headDimension);
             for (int d = 0; d < _headDimension; d++)
             {
-                float sum = 0;
-                for (int j = 0; j < length; j++)
-                {
-                    sum += (float)_probabilities[j] * (float)values[(j * _kvWidth) + kvOffset + d];
-                }
-
-                output[d] = sum;
+                output[d] += probability * (float)value[d];
             }
+        }
+    }
+
+    // Per-thread scratch for AttendHead: a thread runs one chunk at a time, so it never shares its scratch. Grows with
+    // the longest sequence seen (4 bytes a position) and is then reused, so steady state allocates nothing.
+    private sealed class AttentionScratch
+    {
+        [ThreadStatic]
+        private static AttentionScratch? t_current;
+
+        private float[] _query = [];
+        private float[] _scores = [];
+
+        public static AttentionScratch Current => t_current ??= new AttentionScratch();
+
+        public Span<float> Query(int length)
+        {
+            if (_query.Length < length)
+            {
+                _query = new float[length];
+            }
+
+            return _query.AsSpan(0, length);
+        }
+
+        public Span<float> Scores(int length)
+        {
+            if (_scores.Length < length)
+            {
+                _scores = new float[length];
+            }
+
+            return _scores.AsSpan(0, length);
         }
     }
 
@@ -366,6 +398,24 @@ internal sealed class ForwardPass
 
         protected override void Run(int start, int end) =>
             Weight.ApplyRowsBatch(pass._kernel, pass._quantized.AsSpan(0, pass._tokens * Weight.Inputs), pass._scales.AsSpan(0, pass._tokens), pass._tokens, start, end, Output, pass._dots);
+    }
+
+    // Attention rows: row r is token r / HeadCount, head r % HeadCount, of the current batch.
+    private sealed class AttentionJob(ForwardPass pass) : RowJob
+    {
+        public int Block { get; set; }
+
+        protected override void Run(int start, int end)
+        {
+            ReadOnlySpan<Half> keys = pass._cache.Keys(Block);
+            ReadOnlySpan<Half> values = pass._cache.Values(Block);
+            AttentionScratch scratch = AttentionScratch.Current;
+            int heads = pass._p.HeadCount;
+            for (int row = start; row < end; row++)
+            {
+                pass.AttendHead(keys, values, row / heads, row % heads, scratch);
+            }
+        }
     }
 
     // The output head: one dot product of the normed state with each token's embedding row.

@@ -128,6 +128,44 @@ public sealed class RowWorkersTests
         Assert.Equal([Environment.CurrentManagedThreadId], job.Threads.Keys);
     }
 
+    // PB-T04: a job may set its own minimum rows per chunk (attention); the set's own minimum does not apply then.
+    [Fact]
+    public void A_job_minimum_above_its_rows_runs_everything_on_the_caller()
+    {
+        using var workers = new RowWorkers(4, 1);
+        var job = new ThreadRecordingJob();
+        workers.Run(job, 20, minimumRows: 21);
+        Assert.Equal([Environment.CurrentManagedThreadId], job.Threads.Keys);
+    }
+
+    [Fact]
+    public void A_job_minimum_below_the_sets_minimum_still_splits()
+    {
+        using var workers = new RowWorkers(4, minimumRows: 64);
+        var job = new ThreadRecordingJob();
+        workers.Run(job, 20, minimumRows: 1);
+        Assert.True(job.Threads.Count > 1, $"ran on {job.Threads.Count} thread(s)");
+    }
+
+    [Theory]
+    [InlineData(3, 1, 20)]
+    [InlineData(4, 2, 320)]
+    [InlineData(8, 7, 9_320)]
+    public void Every_row_runs_exactly_once_with_a_job_minimum(int threads, int minimumRows, int rows)
+    {
+        using var workers = new RowWorkers(threads);
+        var job = new CountingJob(rows);
+        workers.Run(job, rows, minimumRows);
+        Assert.All(job.Runs, count => Assert.Equal(1, count));
+    }
+
+    [Fact]
+    public void A_job_minimum_below_one_is_refused()
+    {
+        using var workers = new RowWorkers(2);
+        Assert.Throws<ArgumentOutOfRangeException>(() => workers.Run(new CountingJob(4), 4, minimumRows: 0));
+    }
+
     // P3-R2 L1, L2: no threads until a product needs them; idle workers end; a disposed set ends its workers.
     [Fact]
     public void Workers_start_when_first_needed()

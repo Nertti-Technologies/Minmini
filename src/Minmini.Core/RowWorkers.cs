@@ -87,10 +87,20 @@ internal sealed class RowWorkers : IDisposable
     /// <summary>Threads in all, counting the caller.</summary>
     public int Threads { get; }
 
+    /// <summary>Fewest rows per chunk for a product whose rows are about an embedding row long; tests lower it.</summary>
+    public int MinimumRows => _minimumRows;
+
     /// <summary>Runs <paramref name="job"/> over <paramref name="rows"/> rows and returns once every row is done.</summary>
-    public void Run(RowJob job, int rows)
+    public void Run(RowJob job, int rows) => Run(job, rows, _minimumRows);
+
+    /// <summary>
+    /// Runs <paramref name="job"/> over <paramref name="rows"/> rows, at least <paramref name="minimumRows"/> to a chunk,
+    /// for jobs whose rows carry more or less work than a product row (attention, PB-T04).
+    /// </summary>
+    public void Run(RowJob job, int rows, int minimumRows)
     {
-        int chunks = Math.Clamp(rows / _minimumRows, 1, Threads * ChunksPerThread);
+        ArgumentOutOfRangeException.ThrowIfLessThan(minimumRows, 1);
+        int chunks = Math.Clamp(rows / minimumRows, 1, Threads * ChunksPerThread);
         job.Start(rows, chunks);
         bool shared = chunks > 1 && Threads > 1;
         if (shared)
