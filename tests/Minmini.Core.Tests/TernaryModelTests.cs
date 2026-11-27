@@ -189,6 +189,78 @@ public sealed class TernaryModelTests : IDisposable
         public int Sample(ReadOnlySpan<float> logits, ReadOnlySpan<int> history) => script[_next++];
     }
 
+    // Decision 58 (bench --ignore-end): a control token never ends the reply; the sampler picks again.
+    [Fact]
+    public async Task Ignoring_the_end_skips_control_tokens_and_yields_exactly_max_tokens()
+    {
+        using TernaryModel model = await Load(cancellationToken: TestContext.Current.CancellationToken);
+        model.CreateSampler = _ => new ScriptedSampler(257, 'a', 256, 258, 'b');
+        List<GeneratedToken> ignoring = await Collect(model.GenerateAsync(s_hello, Greedy(2), ignoreEnd: true, TestContext.Current.CancellationToken));
+        Assert.Equal(['a', 'b'], ignoring.Select(t => t.Id));
+
+        model.CreateSampler = _ => new ScriptedSampler(257);
+        Assert.Empty(await Collect(model.GenerateAsync(s_hello, Greedy(2), TestContext.Current.CancellationToken)));
+    }
+
+    // Each control token picked gets the lowest finite score, and every other score is left as it was.
+    [Fact]
+    public async Task Ignoring_the_end_masks_each_picked_control_token_and_nothing_else()
+    {
+        using TernaryModel model = await Load(cancellationToken: TestContext.Current.CancellationToken);
+        var seen = new List<float[]>();
+        model.CreateSampler = _ => new LogitRecordingSampler(seen, 257, 256, 'a');
+        await Collect(model.GenerateAsync(s_hello, Greedy(1), ignoreEnd: true, TestContext.Current.CancellationToken));
+
+        Assert.Equal(3, seen.Count);
+        Assert.Equal(float.MinValue, seen[1][257]);
+        Assert.Equal([float.MinValue, float.MinValue], new[] { seen[2][256], seen[2][257] });
+        for (int i = 0; i < seen[0].Length; i++)
+        {
+            if (i is not (256 or 257))
+            {
+                Assert.Equal(seen[0][i], seen[2][i]);
+            }
+        }
+    }
+
+    // With greedy decoding, ignoring the end changes nothing before the point where the reply would have ended. The
+    // tiny model never picks a control token on its own, so the fifth pick is made one (257).
+    [Fact]
+    public async Task Ignoring_the_end_matches_normal_greedy_output_up_to_its_end()
+    {
+        using TernaryModel model = await Load(cancellationToken: TestContext.Current.CancellationToken);
+        model.CreateSampler = options => new EndOnCallSampler(new Sampler(options), call: 5);
+        List<GeneratedToken> normal = await Collect(model.GenerateAsync(s_hello, Greedy(40), TestContext.Current.CancellationToken));
+        List<GeneratedToken> ignoring = await Collect(model.GenerateAsync(s_hello, Greedy(40), ignoreEnd: true, TestContext.Current.CancellationToken));
+
+        int[] before = [.. normal.Where(t => !t.IsFlush).Select(t => t.Id)];
+        int[] tokens = [.. ignoring.Where(t => !t.IsFlush).Select(t => t.Id)];
+        Assert.Equal(4, before.Length);
+        Assert.Equal(40, tokens.Length);
+        Assert.All(tokens, id => Assert.True(id < 256));
+        Assert.Equal(before, tokens.Take(4));
+    }
+
+    // Delegates to a real sampler, except that the given call returns the control token 257.
+    private sealed class EndOnCallSampler(ISampler inner, int call) : ISampler
+    {
+        private int _calls;
+
+        public int Sample(ReadOnlySpan<float> logits, ReadOnlySpan<int> history) => ++_calls == call ? 257 : inner.Sample(logits, history);
+    }
+
+    // Records a copy of the logits it is given, and returns the scripted IDs in order.
+    private sealed class LogitRecordingSampler(List<float[]> seen, params int[] script) : ISampler
+    {
+        private int _next;
+
+        public int Sample(ReadOnlySpan<float> logits, ReadOnlySpan<int> history)
+        {
+            seen.Add(logits.ToArray());
+            return script[_next++];
+        }
+    }
+
     // Decision 43: a reply cut off inside a character ends with one flush item, marked, that is not a token.
     [Fact]
     public async Task A_reply_ending_inside_a_character_ends_with_a_marked_flush_item()

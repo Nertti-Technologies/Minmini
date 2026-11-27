@@ -228,10 +228,23 @@ public sealed class TernaryModel : IDisposable, IAsyncDisposable
     /// the reply ends. Each generation holds a thread and a key-value cache, so hosts serving many users should limit
     /// how many run at once.
     /// </remarks>
-    public async IAsyncEnumerable<GeneratedToken> GenerateAsync(
+    public IAsyncEnumerable<GeneratedToken> GenerateAsync(
         IReadOnlyList<ChatTurn> messages,
         GenerationOptions? options = null,
-        [EnumeratorCancellation] CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default) =>
+        GenerateAsync(messages, options, ignoreEnd: false, cancellationToken);
+
+    /// <summary>
+    /// As above. With <paramref name="ignoreEnd"/> the reply never ends at a control token: one the sampler picks is
+    /// given the lowest score and the sampler picks again, so exactly <see cref="GenerationOptions.MaxTokens"/> tokens
+    /// come out unless the context fills. Only for <c>minmini bench --ignore-end</c>, so both engines in a benchmark
+    /// generate the same number of tokens (decision 58).
+    /// </summary>
+    internal async IAsyncEnumerable<GeneratedToken> GenerateAsync(
+        IReadOnlyList<ChatTurn> messages,
+        GenerationOptions? options,
+        bool ignoreEnd,
+        [EnumeratorCancellation] CancellationToken cancellationToken)
     {
         BitNetWeights weights = Volatile.Read(ref _weights) ?? throw new ObjectDisposedException(nameof(TernaryModel));
         ArgumentNullException.ThrowIfNull(messages);
@@ -244,7 +257,7 @@ public sealed class TernaryModel : IDisposable, IAsyncDisposable
         ISampler sampler = CreateSampler(options.Sampling);
         Channel<GeneratedToken> channel = Channel.CreateUnbounded<GeneratedToken>(new UnboundedChannelOptions { SingleReader = true, SingleWriter = true });
         using var stop = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-        Task worker = OnDedicatedThread(() => Generate(weights, messages, sampler, options.MaxTokens, channel.Writer, stop.Token), CancellationToken.None);
+        Task worker = OnDedicatedThread(() => Generate(weights, messages, sampler, options.MaxTokens, ignoreEnd, channel.Writer, stop.Token), CancellationToken.None);
         try
         {
             await foreach (GeneratedToken token in channel.Reader.ReadAllAsync(cancellationToken).ConfigureAwait(false))
@@ -292,7 +305,7 @@ public sealed class TernaryModel : IDisposable, IAsyncDisposable
 
     // Runs on the worker thread: encode, prompt, then one token per step until a control token, the limit, or
     // cancellation.
-    private void Generate(BitNetWeights weights, IReadOnlyList<ChatTurn> messages, ISampler sampler, int maxTokens, ChannelWriter<GeneratedToken> writer, CancellationToken cancellationToken)
+    private void Generate(BitNetWeights weights, IReadOnlyList<ChatTurn> messages, ISampler sampler, int maxTokens, bool ignoreEnd, ChannelWriter<GeneratedToken> writer, CancellationToken cancellationToken)
     {
         try
         {
@@ -353,13 +366,19 @@ public sealed class TernaryModel : IDisposable, IAsyncDisposable
 
             TokenStreamDecoder decoder = _tokenizer.CreateStreamDecoder();
             int last = -1;
+            float[]? masked = null;
             for (int produced = 0; produced < maxTokens; produced++)
             {
                 cancellationToken.ThrowIfCancellationRequested();
                 int next = sampler.Sample(logits, CollectionsMarshal.AsSpan(history));
                 if (_chat.EndsReply(next))
                 {
-                    break;
+                    if (!ignoreEnd)
+                    {
+                        break;
+                    }
+
+                    next = SampleIgnoringEnd(sampler, logits, next, history, ref masked);
                 }
 
                 writer.TryWrite(new GeneratedToken(next, decoder.Append(next)));
@@ -388,6 +407,23 @@ public sealed class TernaryModel : IDisposable, IAsyncDisposable
         {
             writer.TryComplete(ex);
         }
+    }
+
+    // Picks again with every control token chosen so far at the lowest finite score (the sampler refuses non-finite
+    // logits), until it picks a text token. Each pass masks a different control token, so it ends within the number of
+    // control tokens, and the vocabulary always holds text tokens. Only for bench --ignore-end; the copy is made only
+    // on a step where a control token was picked.
+    private int SampleIgnoringEnd(ISampler sampler, ReadOnlySpan<float> logits, int chosen, List<int> history, ref float[]? masked)
+    {
+        masked ??= new float[logits.Length];
+        logits.CopyTo(masked);
+        while (_chat.EndsReply(chosen))
+        {
+            masked[chosen] = float.MinValue;
+            chosen = sampler.Sample(masked, CollectionsMarshal.AsSpan(history));
+        }
+
+        return chosen;
     }
 
     private static void Flush(TokenStreamDecoder decoder, int last, ChannelWriter<GeneratedToken> writer)

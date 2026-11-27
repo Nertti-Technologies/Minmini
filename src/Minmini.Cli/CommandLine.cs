@@ -25,7 +25,7 @@ internal sealed class CommandLine(Func<ModelSource, ModelOptions, CancellationTo
     // Every command takes --help; it counts only where an option can stand, so `-p --help` is a prompt (P4-R3c).
     private static readonly Dictionary<string, char?> s_helpFlag = new() { ["help"] = 'h' };
     private static readonly Dictionary<string, char?> s_runFlags = new() { ["help"] = 'h', ["quiet"] = 'q' };
-    private static readonly Dictionary<string, char?> s_benchFlags = new() { ["help"] = 'h', ["kernels"] = null };
+    private static readonly Dictionary<string, char?> s_benchFlags = new() { ["help"] = 'h', ["kernels"] = null, ["ignore-end"] = null };
 
     private static readonly Dictionary<string, char?> s_runOptions = new(s_modelOptions)
     {
@@ -201,7 +201,7 @@ internal sealed class CommandLine(Func<ModelSource, ModelOptions, CancellationTo
             await Header(model, cancellationToken).ConfigureAwait(false);
         }
 
-        Reply reply = await GenerateAsync(model, turns, generation, write: true, cancellationToken).ConfigureAwait(false);
+        Reply reply = await GenerateAsync(model, turns, generation, write: true, ignoreEnd: false, cancellationToken).ConfigureAwait(false);
         await Line(output, "", cancellationToken).ConfigureAwait(false);
         if (!quiet)
         {
@@ -263,9 +263,9 @@ internal sealed class CommandLine(Func<ModelSource, ModelOptions, CancellationTo
     // (default 1 and all logical processors). Runs on a dedicated thread: it is CPU-bound for many seconds.
     private async Task<int> KernelBenchAsync(Arguments arguments, IReadOnlyList<string> args, CancellationToken cancellationToken)
     {
-        foreach (string option in new[] { "model", "prompt", "max-tokens", "context", "cache" })
+        foreach (string option in new[] { "model", "prompt", "max-tokens", "context", "cache", "ignore-end" })
         {
-            if (arguments.Text(option) is not null)
+            if (arguments.Text(option) is not null || (option == "ignore-end" && arguments.Has(option)))
             {
                 throw new UsageException($"--kernels measures the kernels alone, without a model; --{option} does not apply. It takes --runs, --warmup and --threads.");
             }
@@ -383,11 +383,13 @@ internal sealed class CommandLine(Func<ModelSource, ModelOptions, CancellationTo
         TimeSpan load = Stopwatch.GetElapsedTime(start);
         int promptTokens = model.PromptTokenCount(turns);
 
+        // Decision 58: past the end token to --max-tokens, so the reference can be run to exactly the same length.
+        bool ignoreEnd = arguments.Has("ignore-end");
         var measured = new List<(Reply Reply, long PeakBytes)>();
         for (int i = 0; i < warmup + runs; i++)
         {
             using var sampler = new PeakMemorySampler();
-            Reply reply = await GenerateAsync(model, turns, generation, write: false, cancellationToken).ConfigureAwait(false);
+            Reply reply = await GenerateAsync(model, turns, generation, write: false, ignoreEnd, cancellationToken).ConfigureAwait(false);
             long peak = await sampler.StopAsync().ConfigureAwait(false);
             if (reply.Tokens < 2)
             {
@@ -405,11 +407,11 @@ internal sealed class CommandLine(Func<ModelSource, ModelOptions, CancellationTo
             }
         }
 
-        await Line(output, BenchReport(model, args, prompt == DefaultBenchPrompt, load, warmup, promptTokens, measured), cancellationToken).ConfigureAwait(false);
+        await Line(output, BenchReport(model, args, prompt == DefaultBenchPrompt, ignoreEnd, load, warmup, promptTokens, measured), cancellationToken).ConfigureAwait(false);
         return measured[0].Reply.Tokens;
     }
 
-    private static string BenchReport(TernaryModel model, IReadOnlyList<string> args, bool defaultPrompt, TimeSpan load, int warmup, int promptTokens, List<(Reply Reply, long PeakBytes)> runs)
+    private static string BenchReport(TernaryModel model, IReadOnlyList<string> args, bool defaultPrompt, bool ignoreEnd, TimeSpan load, int warmup, int promptTokens, List<(Reply Reply, long PeakBytes)> runs)
     {
         // The prompt is user text: the report, which is meant to be published, shows its length, not the text.
         var command = new List<string>();
@@ -432,7 +434,7 @@ internal sealed class CommandLine(Func<ModelSource, ModelOptions, CancellationTo
         Line($"machine      {RuntimeInformation.ProcessArchitecture}, {RuntimeInformation.OSDescription}, {Environment.ProcessorCount} logical processors, {RuntimeInformation.FrameworkDescription}");
         Line($"command      minmini {string.Join(' ', command)}{(defaultPrompt ? "  (default prompt)" : "")}");
         Line($"load         {load.TotalSeconds:0.00} s (one load)");
-        Line($"runs         {runs.Count} measured, {warmup} warm-up discarded; greedy; prompt {promptTokens} tokens; reply {runs[0].Reply.Tokens} tokens each");
+        Line($"runs         {runs.Count} measured, {warmup} warm-up discarded; greedy{(ignoreEnd ? ", end token ignored" : "")}; prompt {promptTokens} tokens; reply {runs[0].Reply.Tokens} tokens each");
         Line($"{"",-27}{"median",10}{"min",10}{"max",10}{"spread",9}");
         Stat(report, "first token (s)", runs.Select(r => r.Reply.FirstToken.TotalSeconds), "0.000");
         Stat(report, "prompt (tok/s)", runs.Select(r => promptTokens / r.Reply.FirstToken.TotalSeconds), "0.00");
@@ -459,13 +461,13 @@ internal sealed class CommandLine(Func<ModelSource, ModelOptions, CancellationTo
             $"{label,-27}{median.ToString(format, CultureInfo.InvariantCulture),10}{sorted[0].ToString(format, CultureInfo.InvariantCulture),10}{sorted[^1].ToString(format, CultureInfo.InvariantCulture),10}{spread.ToString("0%", CultureInfo.InvariantCulture),9}"));
     }
 
-    private async Task<Reply> GenerateAsync(TernaryModel model, IReadOnlyList<ChatTurn> turns, GenerationOptions options, bool write, CancellationToken cancellationToken)
+    private async Task<Reply> GenerateAsync(TernaryModel model, IReadOnlyList<ChatTurn> turns, GenerationOptions options, bool write, bool ignoreEnd, CancellationToken cancellationToken)
     {
         long start = Stopwatch.GetTimestamp();
         long first = 0;
         long last = 0;
         int tokens = 0;
-        await foreach (GeneratedToken token in model.GenerateAsync(turns, options, cancellationToken).ConfigureAwait(false))
+        await foreach (GeneratedToken token in model.GenerateAsync(turns, options, ignoreEnd, cancellationToken).ConfigureAwait(false))
         {
             last = Stopwatch.GetTimestamp();
             first = first == 0 ? last : first;
@@ -544,6 +546,8 @@ internal sealed class CommandLine(Func<ModelSource, ModelOptions, CancellationTo
                   --warmup <n>        discarded runs first (default 1)
                   --threads <n,...>   thread counts to compare, one report each (default: one per logical processor;
                                       with --kernels: 1 and one per logical processor)
+                  --ignore-end        keep generating past the end token, so every run is exactly --max-tokens
+                                      long (to match another engine's run of the same length)
                   --kernels           time each kernel alone (ns per matrix-vector product) on the official
                                       model's shapes and its output head instead of generation; needs
                                       no model

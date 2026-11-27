@@ -266,6 +266,21 @@ public sealed class CommandLineTests : IDisposable
         public override Task FlushAsync(CancellationToken cancellationToken) => throw new IOException("Broken pipe");
     }
 
+    // Decision 58: --ignore-end makes every run exactly --max-tokens long, and the report says so.
+    [Fact]
+    public async Task Bench_ignore_end_runs_to_max_tokens_and_says_so()
+    {
+        int code = await Run("bench", "-m", _path, "--runs", "2", "--warmup", "0", "--max-tokens", "12", "--ignore-end", "-p", "Hi");
+        string shown = $"exit {code}\n--- stdout ---\n{_output}\n--- stderr ---\n{_error}";
+        Assert.True(code == CommandLine.Success, shown);
+        Assert.Contains("greedy, end token ignored;", _output.ToString(), StringComparison.Ordinal);
+        Assert.Contains("reply 12 tokens each", _output.ToString(), StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task Bench_kernels_refuses_ignore_end() =>
+        Assert.Equal(CommandLine.Usage, await Run("bench", "--kernels", "--ignore-end"));
+
     [Fact]
     public async Task Bench_reports_median_min_max_and_spread()
     {
