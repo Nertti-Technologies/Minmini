@@ -1,21 +1,31 @@
-# Security Policy
+# Security policy
 
-## Supported Versions
+## Supported versions
 
-Use this section to tell people about which versions of your project are
-currently being supported with security updates.
+Minmini has not published a release yet. Until it does, security fixes go to the `main` branch only. Once prereleases are published, the latest prerelease will be supported; older ones will not.
 
-| Version | Supported          |
-| ------- | ------------------ |
-| 5.1.x   | :white_check_mark: |
-| 5.0.x   | :x:                |
-| 4.0.x   | :white_check_mark: |
-| < 4.0   | :x:                |
+## Reporting a vulnerability
 
-## Reporting a Vulnerability
+Please report security problems privately, not in a public issue, pull request or discussion.
 
-Use this section to tell people how to report a vulnerability.
+Use GitHub's private vulnerability reporting: open the repository's **Security** tab and choose **Report a vulnerability**. Only the maintainers can see the report.
 
-Tell them where to go, how often they can expect to get an update on a
-reported vulnerability, what to expect if the vulnerability is accepted or
-declined, etc.
+Please include:
+
+- what an attacker can do, and what they need first (for example, a crafted model file or control of the network path to the model hub);
+- the steps or a minimal input that shows it;
+- the Minmini commit or version, the operating system, and the CPU.
+
+Please do not include real prompts, completions or other personal data.
+
+## What to expect
+
+- An acknowledgement within 7 days.
+- An assessment, and a fix plan if the report is accepted, within 30 days.
+- Credit in the release notes once the fix is released, unless you prefer not to be named.
+
+## Scope
+
+In scope: anything in this repository, in particular how Minmini handles untrusted model files, downloads and the model cache, and anything that could leak prompts or completions.
+
+Out of scope: problems in the model itself (wrong or harmful answers), in the model hub, or in the .NET runtime; report those to their owners.
