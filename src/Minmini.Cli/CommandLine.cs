@@ -1,6 +1,7 @@
 using System.Diagnostics;
 using System.Globalization;
 using System.Reflection;
+using System.Runtime;
 using System.Runtime.InteropServices;
 using Minmini.Gguf;
 using Minmini.Tokenizer;
@@ -253,6 +254,14 @@ internal sealed class CommandLine(Func<ModelSource, ModelOptions, CancellationTo
             }
 
             replyTokens = code;
+
+            // The model just disposed still holds about 1.2 GB of weights until a collection frees them, and the next
+            // thread count's peak memory would count both (measured on Linux x64: 2,668 MB at 12 threads after 1 and
+            // 6, against 1,334 MB in a fresh process). Freed here, outside every measured run.
+            GCSettings.LargeObjectHeapCompactionMode = GCLargeObjectHeapCompactionMode.CompactOnce;
+            GC.Collect();
+            GC.WaitForPendingFinalizers();
+            GC.Collect();
         }
 
         return Success;
