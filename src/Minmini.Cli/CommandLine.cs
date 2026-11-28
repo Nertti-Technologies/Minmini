@@ -255,9 +255,11 @@ internal sealed class CommandLine(Func<ModelSource, ModelOptions, CancellationTo
 
             replyTokens = code;
 
-            // The model just disposed still holds about 1.2 GB of weights until a collection frees them, and the next
-            // thread count's peak memory would count both (measured on Linux x64: 2,668 MB at 12 threads after 1 and
-            // 6, against 1,334 MB in a fresh process). Freed here, outside every measured run.
+            // The model just disposed still holds its weights (the official file is 1,187,801,280 bytes) until a
+            // collection frees them, and the next thread count's peak memory would count both: measured 28 Nov at 12
+            // threads after 1 and 6, 2,668 MB on Linux x64 against 1,334 MB in a fresh process, and on Windows x64
+            // 1,377 MB at 1 thread then 2,658 MB at 6. Freed here, outside every measured run; later thread counts
+            // still read about 120 MB above a fresh process (1,454 MB on Linux x64), so published figures say so.
             GCSettings.LargeObjectHeapCompactionMode = GCLargeObjectHeapCompactionMode.CompactOnce;
             GC.Collect();
             GC.WaitForPendingFinalizers();
