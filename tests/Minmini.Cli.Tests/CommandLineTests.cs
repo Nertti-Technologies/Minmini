@@ -266,7 +266,7 @@ public sealed class CommandLineTests : IDisposable
         public override Task FlushAsync(CancellationToken cancellationToken) => throw new IOException("Broken pipe");
     }
 
-    // Decision 58: --ignore-end makes every run exactly --max-tokens long, and the report says so.
+    // Decision 58: --ignore-end makes every run --max-tokens long (unless the context fills first), and the report says so.
     [Fact]
     public async Task Bench_ignore_end_runs_to_max_tokens_and_says_so()
     {

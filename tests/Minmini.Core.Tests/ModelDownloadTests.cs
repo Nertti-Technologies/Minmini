@@ -180,14 +180,16 @@ public sealed class ModelDownloadTests : IDisposable
         Assert.Equal(DownloadErrorCodes.Transfer, ex.Code);
     }
 
-    // P4-R2 M1: a body that keeps arriving just inside the idle limit, but too slowly to ever finish, is refused.
+    // P4-R2 M1: a body that keeps arriving just inside the idle limit, but too slowly to ever finish, is refused. One
+    // byte every 20 ms against a 1 s limit: about 50 bytes a window, far below 1,024, and a 20 ms wait would have to
+    // stretch 50 times to trip the idle check instead (it once did against 150 ms on a loaded machine, PB top-up gate).
     [Fact]
     public async Task A_body_that_drips_too_slowly_is_mn5003()
     {
         ModelManifestEntry entry = _manifest.FindRepository("test/tiny")!;
         string destination = ModelCache.PathFor(_cache, entry);
         var network = new FakeNetwork(_ => new HttpResponseMessage(HttpStatusCode.OK) { Content = new StreamContent(new UnseekableStream(_bytes, dripMilliseconds: 20)) });
-        var downloader = new ModelDownloader(network, TimeSpan.FromMilliseconds(150), minimumBytesPerWindow: 1024);
+        var downloader = new ModelDownloader(network, TimeSpan.FromSeconds(1), minimumBytesPerWindow: 1024);
         DownloadException ex = await Assert.ThrowsAsync<DownloadException>(() => downloader.DownloadAsync(entry, destination, null, TestContext.Current.CancellationToken));
         Assert.Equal(DownloadErrorCodes.Transfer, ex.Code);
         Assert.Contains("too slow", ex.Message, StringComparison.Ordinal);

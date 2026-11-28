@@ -3,8 +3,8 @@ using System.Runtime.ExceptionServices;
 namespace Minmini;
 
 /// <summary>
-/// Splits the rows of one product (a ternary matrix, the output head) across dedicated worker threads (P3-T05,
-/// decision 47). The calling generation thread works too, so <c>Threads</c> threads in all compute; one set serves
+/// Splits the rows of one job across dedicated worker threads (P3-T05, decision 47): a ternary product or the output head
+/// by output row, attention by (token, head) and the steps between the products by token (PB-T04). The calling generation thread works too, so <c>Threads</c> threads in all compute; one set serves
 /// every generation of a model, so concurrent generations share the cores rather than multiplying threads.
 /// </summary>
 /// <remarks>

@@ -540,6 +540,9 @@ public sealed class TernaryModelTests : IDisposable
         Task<TernaryModel> contextTask = Load(new ModelOptions { ContextTokens = 1 }, TestContext.Current.CancellationToken);
         Task<TernaryModel> threadsTask = Load(new ModelOptions { Threads = Environment.ProcessorCount + 1 }, TestContext.Current.CancellationToken);
         Assert.True(contextTask.IsFaulted);
+        Task<TernaryModel> pathTask = TernaryModel.LoadAsync("", null, _manifest, TestContext.Current.CancellationToken);
+        Assert.True(pathTask.IsFaulted);
+        await Assert.ThrowsAsync<ArgumentException>(() => pathTask);
         Assert.True(threadsTask.IsFaulted);
         Assert.Equal(GenerationErrorCodes.InvalidOptions, (await Assert.ThrowsAsync<GenerationException>(() => contextTask)).Code);
         Assert.Equal(GenerationErrorCodes.InvalidOptions, (await Assert.ThrowsAsync<GenerationException>(() => threadsTask)).Code);

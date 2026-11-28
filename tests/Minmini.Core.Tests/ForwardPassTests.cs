@@ -241,7 +241,9 @@ public sealed class ForwardPassTests
     }
 
     // PB security review N-2: two different sequences at once on one set of workers, with attention split into
-    // one-row chunks, each give exactly their single-threaded logits; per-thread scratch never mixes them.
+    // one-row chunks, each give exactly their single-threaded logits; per-thread scratch never mixes them. Odd repeats
+    // advance the first 8 tokens as one batch, so the per-token steps also run split across the workers for both
+    // sequences at once (PB top-up security review I-2).
     [Fact]
     public void Concurrent_sequences_sharing_workers_do_not_mix()
     {
@@ -258,7 +260,13 @@ public sealed class ForwardPassTests
                     for (int repeat = 0; repeat < 20; repeat++)
                     {
                         var pass = new ForwardPass(s_tiny, new ScalarTernaryKernel(), workers: workers);
-                        for (int i = 0; i < prompt.Length; i++)
+                        int first = repeat % 2 == 1 ? 8 : 0;
+                        if (first > 0)
+                        {
+                            pass.Advance(prompt.AsSpan(0, first), CancellationToken.None);
+                        }
+
+                        for (int i = first; i < prompt.Length; i++)
                         {
                             float[] logits = pass.Next(prompt[i]).ToArray();
                             Assert.Equal(single[which][i].Select(BitConverter.SingleToInt32Bits), logits.Select(BitConverter.SingleToInt32Bits));
@@ -279,25 +287,39 @@ public sealed class ForwardPassTests
         Assert.Empty(failures);
     }
 
-    // PB review M1: a sequence that grows, without rewinding, allocates nothing once its cache is sized. A fresh pass
-    // on a thread that has run attention only at short lengths, so per-thread scratch sized to the length (not the
-    // cache) would allocate at every new position.
+    // PB review M1: a sequence that grows, without rewinding, allocates nothing once its cache is sized. Run on a new
+    // thread, whose per-thread attention scratch starts empty, so earlier tests on the test thread cannot have grown it
+    // already (PB top-up review m1): scratch sized to the length, not the cache, would allocate at every new position.
     [Fact]
     public void A_growing_sequence_allocates_nothing_within_its_cache()
     {
-        var warm = new ForwardPass(s_tiny, new ScalarTernaryKernel(), initialCapacity: 16);
-        warm.Next(1);
-        warm.Next(2);
-
-        var pass = new ForwardPass(s_tiny, new ScalarTernaryKernel(), initialCapacity: 16);
-        pass.Next(1);
-        long before = GC.GetAllocatedBytesForCurrentThread();
-        for (int token = 0; token < 12; token++)
+        long allocated = -1;
+        Exception? failure = null;
+        var thread = new Thread(() =>
         {
-            pass.Next(token % 8);
-        }
+            try
+            {
+                var pass = new ForwardPass(s_tiny, new ScalarTernaryKernel(), initialCapacity: 16);
+                pass.Next(1);
+                long before = GC.GetAllocatedBytesForCurrentThread();
+                for (int token = 0; token < 12; token++)
+                {
+                    pass.Next(token % 8);
+                }
 
-        Assert.Equal(0, GC.GetAllocatedBytesForCurrentThread() - before);
+                allocated = GC.GetAllocatedBytesForCurrentThread() - before;
+            }
+#pragma warning disable CA1031 // Carried to the test thread and rethrown there.
+            catch (Exception ex)
+#pragma warning restore CA1031
+            {
+                failure = ex;
+            }
+        });
+        thread.Start();
+        thread.Join();
+        Assert.Null(failure);
+        Assert.Equal(0, allocated);
     }
 
     // Decision 52: a prompt advanced in batches leaves exactly the state of advancing it one token at a time; checked

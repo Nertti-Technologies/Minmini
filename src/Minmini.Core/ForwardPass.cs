@@ -6,7 +6,8 @@ namespace Minmini;
 /// <summary>
 /// The forward pass of one sequence over a <see cref="KeyValueCache"/> of earlier positions: one token at a time, or a
 /// batch of prompt tokens at once (decision 52). Not thread-safe: one instance per sequence. The ternary products, the
-/// output head and attention (by token and head, PB-T04) are split by rows across <see cref="RowWorkers"/>; the results do not depend on the thread count
+/// output head, attention (by token and head, PB-T04) and the steps between the products (by token, PB-T04b) are split
+/// by rows across <see cref="RowWorkers"/>; the results do not depend on the thread count
 /// (P3-T05) or on the batch size: every float step is per token and in the same order either way.
 /// </summary>
 /// <remarks>Order of operations: prep notes §8. Half-precision rounding of the cache, of the query and of the
@@ -217,8 +218,8 @@ internal sealed class ForwardPass
 
     // Fewest (token, head) rows per chunk, so a chunk carries about as much work as the workers' minimum rows of an
     // embedding-wide ternary product: one row there is EmbeddingLength multiply-adds, one attention row about
-    // 2 x length x head dimension (scores, then the value sum). With the defaults, a 20-position generation step stays on
-    // one thread below 64 positions, and the last batches of a 466-token prompt split two rows per chunk. An estimate,
+    // 2 x length x head dimension (scores, then the value sum). With the defaults, a generation step (one row per head,
+    // 20 rows) stays on one thread until the sequence reaches 64 positions, and the last batches of a 466-token prompt split two rows per chunk. An estimate,
     // like DefaultMinimumRows.
     private int AttentionMinimumRows()
     {
