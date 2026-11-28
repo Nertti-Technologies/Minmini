@@ -4,7 +4,7 @@ A pure .NET library for running BitNet b1.58 (1.58-bit, ternary-weight) language
 
 *Minmini* (மின்மினி) is Tamil for firefly: small, running on almost no power, and still giving light.
 
-> **Status: in development. The gates for Phases 0 to 3 passed on 27 Nov 2026, and the Phase B (benchmarking) gate for x86 on 28 Nov 2026.** Minmini runs the official model end to end and passes the parity comparisons against the reference implementation and the full-precision weights that define correctness here, with ARM64 NEON and x86 AVX2 kernels equal to the scalar kernel bit for bit. Speed is published for two x86 machines in [Benchmarks](#benchmarks); Apple Silicon figures follow. Phase 4 (developer experience) is implemented but its gate has not passed, and no package is published. "Implemented" means the code and its tests exist; "passed" is reserved for a phase whose gate has passed.
+> **Status: in development. The gates for Phases 0 to 3 passed on 27 Nov 2026, and the Phase B (benchmarking) gate for x86 on 28 Nov 2026.** Minmini runs the official model end to end and passes the parity comparisons against the reference implementation and the full-precision weights that define correctness here, with ARM64 NEON and x86 AVX2 kernels equal to the scalar kernel bit for bit. Speed is published for two x86 machines in [Benchmarks](#benchmarks); Apple Silicon figures follow. Phase 4 (developer experience) is implemented but its gate has not passed, and no package is published yet: to try it, build the packages from source ([Trying it before the first package](#trying-it-before-the-first-package)). "Implemented" means the code and its tests exist; "passed" is reserved for a phase whose gate has passed.
 
 ## Contents
 
@@ -77,7 +77,7 @@ Measured on 28 Nov 2026 at commit `a072b10` under the project's benchmark method
 - **Workloads.** W1: an 18-token prompt and 128 generated tokens, for generation speed. W2: a 466-token English passage and 16 generated tokens, for time to first token.
 - **Runs.** 1 warm-up discarded, then 10 measured runs per engine, workload and thread count; the tables give the median and the spread ((max - min) / median). Threads 1, 6 (one per physical core) and 12 (every logical processor).
 - **Definitions.** Generation speed is (tokens - 1) over the time from the first token to the last. Time to first token runs from submitting the prompt to choosing the first reply token. Peak memory is the process working set: Minmini samples its own every 20 ms; the reference was measured by the operating system (Linux, maximum resident set size) or polled every 200 ms (Windows).
-- **Conditions.** Mains power, the operating system's performance power mode, nothing else heavy running. On Linux each step waited for an idle machine and was repeated if other programs used more than half a core during it (one step was repeated in the earlier session; none in this one). A set whose spread exceeded 10% was run again once (the same day at `ae2d32b`); sets still above 10% are marked †.
+- **Conditions.** Mains power, the operating system's performance power mode, nothing else heavy running. On Linux each step waited for an idle machine and was repeated if other programs used more than half a core during it (one step was repeated in the first full run; none in the published one). A set whose spread exceeded 10% was run again once (the same day at `ae2d32b`); sets still above 10% are marked †.
 
 ### Linux x64: Intel Core i5-10400
 
@@ -116,7 +116,7 @@ minmini bench -m microsoft/bitnet-b1.58-2B-4T-gguf --ignore-end --max-tokens 128
 minmini bench --kernels
 ```
 
-The report records the machine, CPU features, kernel, thread count and command line, and never the prompt text or local paths, so it can be shared. Results from other machines are welcome as issues.
+The report records the machine, CPU features, kernel, thread count and command line, and never the prompt text or local paths, so it can be shared. Results from other machines are welcome as issues; please include the whole report.
 
 ## Background: ternary models
 
@@ -272,7 +272,7 @@ Every phase gate requires every test, on both target frameworks, to pass on all 
 - **Prompt handling:** user text cannot inject control tokens, and control tokens the model generates are never returned as text.
 - **Supply chain:** the core has no third-party dependencies. Every dependency's licence is recorded before it is added, and a generated third-party notices file ships with each package.
 
-To report a vulnerability, please contact the maintainers privately instead of opening a public issue. A security policy and private vulnerability reporting will be enabled when the repository becomes public.
+To report a vulnerability, use GitHub's private vulnerability reporting: the repository's **Security** tab, then **Report a vulnerability**. Please do not open a public issue for a security problem.
 
 ## API
 
@@ -441,7 +441,7 @@ Of Minmini today:
 - **Parity is within tolerances, not exact.** Greedy output can differ from the reference where the reference is itself at a near-tie (3 of the 10 golden prompts, see [Verification](#verification)); after such a step the two continuations differ. The near-tie rule excuses whichever token Minmini picks there.
 - **Slower than the native reference.** 60 to 75% of its generation speed and 1.6 to 1.7 times its time to first token on the x86 machines measured ([Benchmarks](#benchmarks)). Apple Silicon is not yet measured, and on CPUs with efficiency cores the default thread count (every logical processor) may not be the fastest.
 - **Linux ARM64 has no real-model parity run.** Its full test suite passes, including the kernel equality tests; the parity comparisons run on the other three platforms.
-- **No package yet.** Build from source.
+- **No package yet.** Build the packages from source ([Trying it before the first package](#trying-it-before-the-first-package)).
 
 Of the model:
 
@@ -460,9 +460,27 @@ Requirements: the .NET SDK version pinned in `global.json`, plus the .NET 10 run
 
 The parity tests need the golden data, which is not in the repository; without it they are skipped.
 
+### Trying it before the first package
+
+Until the first prerelease is on nuget.org, pack the three packages into a local folder and use them from there. Run the install and add commands outside the clone: the repository's own `nuget.config` maps every package to nuget.org, which blocks a local source.
+
+```text
+# in the clone
+dotnet pack -c Release -o ~/minmini-packages
+
+# anywhere else: the command-line tool
+dotnet tool install --global Minmini.Cli --prerelease --add-source ~/minmini-packages
+minmini run -m microsoft/bitnet-b1.58-2B-4T-gguf -p "What is the capital of France? Answer in one word." --temperature 0
+
+# or the library, in your own project
+dotnet add package Minmini --prerelease --source ~/minmini-packages
+```
+
+The first run downloads the official model (1,187,801,280 bytes) into the per-user cache and checks its SHA-256; later runs load it from there without network access. `-m` also takes the path of a copy you already have.
+
 ## Contributing
 
-The project is not yet open for code contributions. Issues and discussion are welcome.
+The project is not yet open for code contributions. Issues are welcome: bug reports, questions and benchmark reports from other machines.
 
 When contributions open:
 
