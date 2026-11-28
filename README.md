@@ -4,12 +4,13 @@ A pure .NET library for running BitNet b1.58 (1.58-bit, ternary-weight) language
 
 *Minmini* (மின்மினி) is Tamil for firefly: small, running on almost no power, and still giving light.
 
-> **Status: in development; the gates for Phases 0 to 3 passed on 27 Nov 2026.** Minmini runs the official model end to end and passes the parity comparisons against the reference implementation and the full-precision weights that define correctness here, with ARM64 NEON and x86 AVX2 kernels equal to the scalar kernel bit for bit. Phase 4 (developer experience) is implemented but its gate has not passed, no package is published, and no speed figures are published until the Phase B benchmarks. "Implemented" means the code and its tests exist; "passed" is reserved for a phase whose gate has passed.
+> **Status: in development. The gates for Phases 0 to 3 passed on 27 Nov 2026, and the Phase B (benchmarking) gate for x86 on 28 Nov 2026.** Minmini runs the official model end to end and passes the parity comparisons against the reference implementation and the full-precision weights that define correctness here, with ARM64 NEON and x86 AVX2 kernels equal to the scalar kernel bit for bit. Speed is published for two x86 machines in [Benchmarks](#benchmarks); Apple Silicon figures follow. Phase 4 (developer experience) is implemented but its gate has not passed, and no package is published. "Implemented" means the code and its tests exist; "passed" is reserved for a phase whose gate has passed.
 
 ## Contents
 
 - [Project status](#project-status)
 - [What Minmini is](#what-minmini-is)
+- [Benchmarks](#benchmarks)
 - [Background: ternary models](#background-ternary-models)
 - [Design principles](#design-principles)
 - [Architecture](#architecture)
@@ -39,7 +40,7 @@ A pure .NET library for running BitNet b1.58 (1.58-bit, ternary-weight) language
 | 2. Correctness | Tokenizer, KV cache, sampler, generation loop, full parity harness | Complete: comparisons 2 and 3 pass with measured tolerances; tokenizer matches the official one on the test corpus | Passed 27 Nov 2026 |
 | 3. Speed | NEON and AVX2 kernels equal to scalar, threading, batched prompt processing | Complete: every SIMD kernel equals the scalar kernel bit for bit on all four platforms | Passed 27 Nov 2026 |
 | 4. Developer experience | Model download, `IChatClient` adapter, CLI, prerelease package | Implemented, reviewed and clean-machine tested on Windows, macOS and Linux; the prerelease publish is open | Not passed |
-| B. Benchmarking | The benchmark report under the project's method, and tuning taken from it | Tools built (`minmini bench`, `bench --kernels`); measurements not started | Not passed |
+| B. Benchmarking | The benchmark report under the project's method, and tuning taken from it | Complete for x86: report for Linux x64 and Windows x64, attention and the per-token steps vectorised and threaded, defaults confirmed by measurement; Apple Silicon to follow | Passed 28 Nov 2026 (x86) |
 
 A phase is complete only after a code review, a security review, fixes for their findings, and a gate of automated and manual checks, including the parity comparisons in [Verification](#verification). Packages stay prerelease until all five gates have passed.
 
@@ -50,6 +51,72 @@ Minmini loads a BitNet b1.58 model from a GGUF file and generates text on the CP
 It exists because running these models from .NET today means building and shipping a native C++ toolchain per platform. Minmini's goal is that `dotnet add package` is the whole installation.
 
 It is deliberately narrow. It supports one model architecture and one weight format, so that it can be small, verifiable and maintainable.
+
+What that buys, and what it costs:
+
+- **One package, no native code in your process.** No per-platform binaries to ship, load or debug; the same managed code runs, and is debuggable, wherever .NET runs.
+- **Model files are untrusted input.** Every file is validated before anything is allocated, and must match the shipped manifest by length and SHA-256; downloads go only to the model hub over HTTPS and are checked against the same manifest. See [Security model](#security-model).
+- **Results you can check.** Kernels equal the scalar specification bit for bit, output does not depend on the thread count, and parity with the reference implementation and with the full-precision weights is tested at every gate.
+- **The cost is speed.** On the two x86 machines measured so far, Minmini generates at 60 to 75% of the native reference implementation's speed and takes about 1.6 to 1.7 times as long to read a long prompt ([Benchmarks](#benchmarks)).
+
+## Benchmarks
+
+Measured on 28 Nov 2026 at commit `a072b10` under the project's benchmark method, with the reference implementation run on the same machine in the same session. Speed depends heavily on the CPU and its memory, so each machine has its own table and no single figure stands for all hardware. Apple Silicon results are still to be measured and will be added here.
+
+**Headline, each engine at its own best thread count:**
+
+| Machine | Generation, Minmini / reference | Ratio | First token of a 466-token prompt, Minmini / reference |
+| --- | --- | --- | --- |
+| Linux x64, Intel Core i5-10400 | 15.33 / 20.37 tok/s (6 threads each) | 0.75 | 5.66 s (12 threads) / 3.33 s (12 threads) |
+| Windows x64, Intel Core i7-9750H | 13.52 (12 threads) / 22.65 tok/s (6 threads) | 0.60 | 7.30 s (6 threads) / 4.47 s (12 threads) |
+
+### Method
+
+- **Engines.** Minmini (`minmini bench`, Release build, .NET 10.0.15, `avx2` kernel) against the reference implementation [microsoft/BitNet](https://github.com/microsoft/BitNet) at commit `404980e`, the pinned CPU-only build that produced the golden data, with its I2_S kernel. The reference was driven by a small timing program linked against its own libraries, so both measure the same things the same way.
+- **Equal work.** Greedy decoding; both engines run every reply to its full length with the end token ignored (`--ignore-end`), so they generate the same number of tokens. Both process identical prompt tokens: the reference's tokenizer splits this file's text slightly differently, so it was given Minmini's token IDs directly.
+- **Workloads.** W1: an 18-token prompt and 128 generated tokens, for generation speed. W2: a 466-token English passage and 16 generated tokens, for time to first token.
+- **Runs.** 1 warm-up discarded, then 10 measured runs per engine, workload and thread count; the tables give the median and the spread ((max - min) / median). Threads 1, 6 (one per physical core) and 12 (every logical processor).
+- **Definitions.** Generation speed is (tokens - 1) over the time from the first token to the last. Time to first token runs from submitting the prompt to choosing the first reply token. Peak memory is the process working set: Minmini samples its own every 20 ms; the reference was measured by the operating system (Linux, maximum resident set size) or polled every 200 ms (Windows).
+- **Conditions.** Mains power, the operating system's performance power mode, nothing else heavy running. On Linux each step waited for an idle machine and was repeated if other programs used more than half a core during it (one step was repeated in the earlier session; none in this one). A set whose spread exceeded 10% was run again once (the same day at `ae2d32b`); sets still above 10% are marked †.
+
+### Linux x64: Intel Core i5-10400
+
+6 cores, 12 threads, 64 GB; Ubuntu 26.04.1 LTS (kernel 7.0), power profile `performance`.
+
+| Threads | Generation (tok/s), Minmini / reference | Ratio | First token, W2 (s), Minmini / reference | Peak memory W1 (MB), Minmini / reference |
+| --- | --- | --- | --- | --- |
+| 1 | 4.13 (1%) / 10.23 (6%) | 0.40 | 24.96 (6%) / 17.81 (0%) | 1,391 / 1,538 |
+| 6 | 15.33 (2%) / 20.37 (5%) | 0.75 | 5.73 (10%) / 3.67 (7%) | 1,532 / 1,538 |
+| 12 | 15.00 (13%) † / 15.91 (67%) † | 0.94 | 5.66 (5%) / 3.33 (10%) | 1,581 / 1,538 |
+
+### Windows x64: Intel Core i7-9750H (laptop)
+
+6 cores, 12 threads, 32 GB; Windows 11 Pro (10.0.26300), Ultimate Performance power plan.
+
+| Threads | Generation (tok/s), Minmini / reference | Ratio | First token, W2 (s), Minmini / reference | Peak memory W1 (MB), Minmini / reference |
+| --- | --- | --- | --- | --- |
+| 1 | 4.14 (4%) / 10.76 (5%) | 0.38 | 26.46 (7%) / 19.55 (3%) | 1,378 / 1,498 |
+| 6 | 12.81 (7%) / 22.65 (7%) | 0.57 | 7.30 (14%) † / 5.33 (17%) † | 1,514 / 1,498 |
+| 12 | 13.52 (8%) / 22.42 (25%) † | 0.60 | 7.62 (7%) / 4.47 (11%) † | 1,550 / 1,498 |
+
+### Reading the numbers
+
+- **Threads.** On both machines Minmini gains little beyond one thread per physical core. Generation reads every weight once per token (the output head alone is 128,256 x 2,560 half-precision values, 656 MB), so it is limited mostly by memory bandwidth, not arithmetic. The reference at 12 threads varied widely between runs on both machines (spreads of 25 to 67%); its 6-thread figures are its steadiest, which is why the headline compares best against best.
+- **One thread.** Single-threaded, Minmini is at 0.38 to 0.40 of the reference: its kernels are portable .NET vector code, while the reference's are written specifically for each instruction set.
+- **Long prompts.** Prompt tokens are processed in batches of 16, with attention and the steps between the matrix products split across threads; the reference is still 1.6 to 1.7 times as fast to the first token.
+- **Memory.** About 1.3 GB in a fresh process, close to the reference. The 6- and 12-thread figures were measured after the earlier thread counts in the same process and may read up to about 120 MB high. With the 466-token prompt (W2), Minmini peaks at about 2.0 GB at 6 and 12 threads (1.7 GB at one), against the reference's 1.5 to 1.6 GB.
+- **Tuning.** Rows per thread chunk (32, 64, 128), prompt batch size (16, 32, 64) and the JIT's aggressive optimisation of the kernels were measured on both machines; no alternative beat the defaults by more than run-to-run variation, so the defaults stand. Workers spin for 50 µs between products before sleeping: on the laptop that is 20% faster than not spinning, and still 6% faster when two 12-thread generations share the CPU; the desktop agreed.
+
+### Reproduce
+
+`minmini bench` prints the same report, without the reference, on your own hardware:
+
+```text
+minmini bench -m microsoft/bitnet-b1.58-2B-4T-gguf --ignore-end --max-tokens 128 --threads 1,6,12
+minmini bench --kernels
+```
+
+The report records the machine, CPU features, kernel, thread count and command line, and never the prompt text or local paths, so it can be shared. Results from other machines are welcome as issues.
 
 ## Background: ternary models
 
@@ -71,7 +138,7 @@ These speed and memory benefits only appear in a runtime written for the format.
 3. **Fail loudly.** A model file with missing metadata or an unexpected tensor format, an option the model cannot honour, or a message it cannot read is rejected with a specific error code. There are no silent fallbacks.
 4. **Narrow contracts.** Each part sits behind a small interface so it can be tested on its own.
 5. **Zero dependencies in the core.** Only the optional `Minmini.Extensions.AI` adapter references third-party packages.
-6. **Honest numbers.** No speed claim appears here without a published benchmark naming hardware, thread count and method. There is none yet.
+6. **Honest numbers.** No speed claim appears here without a published benchmark naming hardware, thread count and method: see [Benchmarks](#benchmarks).
 
 ## Architecture
 
@@ -120,7 +187,7 @@ Generating one token follows the standard decoder-only transformer path, with te
 5. **Output.** A final normalisation and a projection through the embedding table produce logits over the vocabulary.
 6. **Sample.** The sampler picks the next token: greedy at temperature 0, otherwise top-k, softmax at the temperature, then top-p, with an optional repetition penalty and a seed for reproducibility. Ties always go to the lower token ID, so a seed gives the same tokens on every platform. The repetition penalty looks at text tokens only, so the prompt's control tokens do not make ending a reply less likely.
 
-Prompt tokens are processed in batches of up to 16: each weight row is read once per batch instead of once per token, and every value is computed exactly as it would be for that token alone, so the logits are identical to one-at-a-time processing. Matrix products are split by rows across dedicated worker threads, which spin briefly between products before sleeping; the split never changes a row's arithmetic, so the results are the same on any thread count.
+Prompt tokens are processed in batches of up to 16: each weight row is read once per batch instead of once per token, and every value is computed exactly as it would be for that token alone, so the logits are identical to one-at-a-time processing. Matrix products are split by rows, attention by token and head, and the steps between the products by token, across dedicated worker threads, which spin briefly between jobs before sleeping; the split never changes any value's arithmetic, so the results are the same on any thread count.
 
 The loop repeats until the model produces any control token (which is never returned as text), the token limit, or cancellation. If the context fills during a reply, every token so far is delivered and then MN4002 is raised.
 
@@ -129,7 +196,7 @@ The loop repeats until the model produces any control token (which is never retu
 The kernel is the only performance-critical component: it computes `y = W·x` where `W` is ternary and `x` is a vector of 8-bit activations.
 
 - **Format (confirmed at the Phase 1 gate against the reference's golden data).** I2_S stores 2 bits per weight in blocks of 128 weights per 32 bytes, rows back to back, followed by one 32-byte block whose first 4 bytes are the tensor's single float32 scale (the other 28 bytes are undefined). Within a block, byte *k* holds weights *k* (bits 7-6), *k* + 32 (bits 5-4), *k* + 64 (bits 3-2) and *k* + 96 (bits 1-0). Codes 0, 1 and 2 mean -1, 0 and +1; code 3 is never written, so every code is checked once at load and a 3 is refused as corrupt data (MN1010). A weight's value is its ternary digit times the scale, which must be finite, positive and at most the largest half-precision value.
-- **Embedding and output head.** The token embedding `token_embd.weight` is F16 (half precision), 128,256 rows of 2,560 values in the official model, and it is not ternary. The output projection is tied to it: logits are the final hidden state times the embedding rows, computed by the head kernel in float with a fixed summation order, so the logits are identical on every CPU and thread count.
+- **Embedding and output head.** The token embedding `token_embd.weight` is F16 (half precision), 128,256 rows of 2,560 values in the official model, and it is not ternary. The output projection is tied to it: logits are the final hidden state times the embedding rows, computed by the head kernel in float with a fixed summation order, so the logits are identical on every CPU and thread count. Attention's scores and value sums run on the same kernel family, over the half-precision cache, with the same guarantee.
 - **Scalar kernel.** A straightforward loop with an exact 32-bit integer accumulator, whose worst-case bound is stated in the code and tested at that bound. It is the specification for every other kernel and the permanent fallback.
 - **SIMD kernels.** `neon-dot` (ARM64 with the SDOT instruction), `neon` (ARM64 without it) and `avx2` (x86-64), written with `System.Runtime.Intrinsics`, plus batched forms that multiply several prompt tokens against each weight row at once. The output head runs on 128-bit vectors (`vector128`), with `scalar` as its fallback.
 - **Exact equality.** The ternary arithmetic is integer, so there is no rounding tolerance: every SIMD kernel returns bit for bit the same result as the scalar kernel, tested at maximum activation values, at the accumulator bound, at lengths that are not a multiple of the vector width and at batch sizes 1 to 16 and beyond. The head kernels are checked by their float bits against the scalar head.
@@ -183,7 +250,7 @@ Correctness is defined by three independent comparisons, which must pass on ever
 
 Each limit is an estimate set just beyond the measured worst case. Every check is written as the condition that must hold, so a NaN or a missing value fails rather than passes.
 
-At the gates for Phases 0 to 3, the parity comparisons passed on macOS ARM64 (Apple M3 Max), Linux x64 (Intel i5-10400) and Windows x64 (Intel i7-9750H), and the whole test suite passed on those and on Linux ARM64, all on the same commit.
+At the gates for Phases 0 to 3 and Phase B, the parity comparisons passed on macOS ARM64 (Apple M3 Max), Linux x64 (Intel i5-10400) and Windows x64 (Intel i7-9750H), and the whole test suite passed on those and on Linux ARM64, all on the same commit.
 
 What is tested today, on synthetic models built in the tests:
 
@@ -294,7 +361,7 @@ error MN1007: metadata key 'general.architecture' is missing. The file is not a 
 | --- | --- |
 | `run -m <model> -p <prompt>` | Generates a reply. Options: `--system`, `--max-tokens`, `--temperature`, `--top-k`, `--top-p`, `--seed`, `--context`, `--threads`, `--cache`, `-q`/`--quiet`. |
 | `verify -m <model>` | Checks a model completely: structure, metadata, every tensor and the SHA-256. Downloads a hub model first if it is not cached. |
-| `bench -m <model>` | Times greedy generation following the project's benchmark method: warm-up runs discarded, then median, min, max and spread of time to first token, prompt speed, generation speed and peak memory, with the machine, thread count and command line. Options: `--prompt`, `--max-tokens`, `--runs` (default 10), `--warmup` (default 1), `--threads` (a list such as `1,12,16` gives one report per count; greedy output must match across them). Prompt speed is prompt tokens over the time to the first reply token. The report names neither the prompt nor local paths, so it can be shared. |
+| `bench -m <model>` | Times greedy generation following the project's benchmark method: warm-up runs discarded, then median, min, max and spread of time to first token, prompt speed, generation speed and peak memory, with the machine, CPU features, thread count and command line. Options: `--prompt`, `--max-tokens`, `--runs` (default 10), `--warmup` (default 1), `--threads` (a list such as `1,12,16` gives one report per count; greedy output must match across them), `--ignore-end` (runs every reply to `--max-tokens`, past the end token, so runs and engines can be compared at equal lengths). Prompt speed is prompt tokens over the time to the first reply token. The report names neither the prompt nor local paths, so it can be shared. |
 | `bench --kernels` | Times each kernel alone, with no model: ns per matrix-vector product on the official model's four ternary shapes and on the 128,256 x 2,560 output head, for every kernel this CPU runs, at 1 thread and all logical processors (or `--threads`). Synthetic fixed-seed inputs; every setup is checked equal to the scalar kernel on one thread (the head by its float bits), and a mismatch fails the run. Needs about 0.7 GB for the head. |
 
 `-m` takes a file path or a hub repository; an existing file always wins. Exit codes: 0 success, 1 a Minmini error (its code is printed), 64 a wrong command line, 130 cancelled.
@@ -324,6 +391,7 @@ Every error a user can cause has a stable code; a code never changes meaning onc
 | MN4002 | The conversation does not fit in the context; tokens generated before it filled have been delivered |
 | MN4003 | The model produced a logit that is not a finite number |
 | MN4004 | A chat message holds something a text-only model cannot use (image, audio, tool call or result, other role) |
+| MN4005 | `bench --ignore-end`: every text token scored the lowest possible value, so only an end token could follow; indicates a damaged file |
 | MN5001 | The repository is not in the shipped manifest |
 | MN5002 | A download was sent somewhere Minmini will not go, or redirected more than five times |
 | MN5003 | The transfer failed: error status, connection failure, or a stall |
@@ -347,7 +415,7 @@ MN3xxx is reserved for the Phase 3 kernels.
 Version 1 is the five phases in [Project status](#project-status). Next:
 
 - Phase 4: the first prerelease package on nuget.org, then the Phase 4 gate.
-- Phase B: the benchmark report on the project's eight machines under its published method, and the tuning taken from it (default thread count, rows per thread, prompt batch size).
+- Phase B: the Apple Silicon results, and the default thread count on CPUs with efficiency cores.
 
 Candidates for later releases, each subject to its own design decision:
 
@@ -371,7 +439,7 @@ Candidates for later releases, each subject to its own design decision:
 Of Minmini today:
 
 - **Parity is within tolerances, not exact.** Greedy output can differ from the reference where the reference is itself at a near-tie (3 of the 10 golden prompts, see [Verification](#verification)); after such a step the two continuations differ. The near-tie rule excuses whichever token Minmini picks there.
-- **No speed figures yet.** The kernels and threading are in place, but nothing is claimed about speed until the Phase B benchmark report. Untuned defaults: the thread count includes efficiency cores, and the rows per thread and prompt batch size are estimates.
+- **Slower than the native reference.** 60 to 75% of its generation speed and 1.6 to 1.7 times its time to first token on the x86 machines measured ([Benchmarks](#benchmarks)). Apple Silicon is not yet measured, and on CPUs with efficiency cores the default thread count (every logical processor) may not be the fastest.
 - **Linux ARM64 has no real-model parity run.** Its full test suite passes, including the kernel equality tests; the parity comparisons run on the other three platforms.
 - **No package yet.** Build from source.
 
